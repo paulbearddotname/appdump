@@ -1,0 +1,156 @@
+# Plan: eventdump
+
+`eventdump` writes an iCalendar (`.ics`) file for each event in Apple Calendar, in a folder per calendar.
+
+Read [appdump.md](appdump.md) first: it covers the interface, output, naming, the `join` of the two streams, and the tests that all four tools share.
+
+## Usage
+
+```text
+eventdump version 1.0.0
+Copyright (c) 2026 Paul Beard.
+Website: paulbeard.name
+
+eventdump writes an iCalendar (.ics) file for each event in Apple Calendar, in a folder per calendar.
+Subscribed calendars are left out.
+
+Usage: eventdump [-h] [-n] [-d] DEST
+
+Options:
+ -h   show this help
+ -n   dry run: print the changes without making them
+ -d   delete .ics files in DEST for events that are no longer in Calendar
+ DEST destination directory
+
+Examples:
+  Back up every calendar, removing deleted events
+    eventdump -d ~/Backups/Calendar
+
+Limitations:
+  subscribed calendars are left out
+  repeating events are written in the Mac's time zone
+  changes to one occurrence of a repeating event are lost
+  attachments and travel time are left out
+```
+
+Every calendar that isn't a subscription is exported; there is no option to choose calendars.
+
+## Layout
+
+```text
+DEST/
+    Home/
+        2026-12-05 093000 Dentist.ics
+        2026-12-25 Christmas Day.ics
+    Work/
+        2026-12-08 140000 Team meeting.ics
+```
+
+- One folder per calendar, named after it by the shared cleaning rules.
+  Calendar's scripting interface doesn't say which account a calendar belongs to, so two calendars called `Calendar` (iCloud and Exchange, say) are told apart by the hash of each one's id: `Calendar 1a2b3c4d`.
+- One file per event, named `<start> <title>.ics`.
+  - The start is the event's local start date and time, `YYYY-mm-dd HHMMSS`, or just its date, `YYYY-mm-dd`, for an all-day event.
+    For a repeating event, it is the first occurrence.
+  - The title is the event's summary.
+  - If two events in a calendar would get the same name, each gets the hash of its `uid`, as the shared plan describes.
+    A repeating event is one item with one `uid`, so it is one file.
+- The existing stream lists only `*.ics` files, anywhere under `DEST`, so with `-d`, `eventdump` deletes nothing else.
+  A calendar that is unsubscribed, or deleted, has its files deleted with `-d`.
+
+## Subscribed calendars
+
+Subscribed calendars are left out: they are copies of a feed published elsewhere, such as a sports fixture list, and can be subscribed to again.
+This includes the built-in Birthdays, Holidays and Siri Suggestions calendars.
+
+- Calendar's scripting interface has no "subscribed" property.
+  The nearest is `writable`, which is false for subscribed calendars, but also for calendars shared with you read-only.
+- Implementation step: find a test that tells the two apart on macOS 27, in this order of preference:
+  1. A property of the calendar in Calendar's scripting dictionary, or in its JXA object, that names its type or subscription URL.
+  2. The calendar's row in Calendar's own database (`~/Library/Group Containers/group.com.apple.calendar/Calendar.sqlitedb`), read-only, by `calendarIdentifier`; it records the subscription URL.
+     This needs Full Disk Access, as `photodump` does.
+  3. Failing both, leave out calendars that aren't `writable`, and list read-only shared calendars as a limitation.
+
+## Reading Calendar
+
+The JXA program, run with `osascript -l JavaScript -`:
+
+1. For each calendar that isn't subscribed, get `name` and `calendarIdentifier`, and print one JSON line for it, so that an empty calendar still counts.
+2. For each calendar, fetch each property for all its events at once (`cal.events.uid()`, `cal.events.summary()`, and so on), then print one JSON line per event:
+
+| Property | iCalendar |
+| --- | --- |
+| `uid` | `UID` |
+| `summary` | `SUMMARY` |
+| `startDate`, `endDate` | `DTSTART`, `DTEND` |
+| `alldayEvent` | `VALUE=DATE` on `DTSTART` and `DTEND` |
+| `location` | `LOCATION` |
+| `description` | `DESCRIPTION` |
+| `url` | `URL` |
+| `status` | `STATUS` (`CONFIRMED`, `TENTATIVE`, `CANCELLED`; nothing for `none`) |
+| `recurrence` | `RRULE` (Calendar already gives it in iCalendar form, `FREQ=WEEKLY;INTERVAL=1`) |
+| `excludedDates` | `EXDATE` |
+| `stampDate` | `DTSTAMP` and `LAST-MODIFIED`, and the file's modification time |
+| `attendees` (`displayName`, `email`, `participationStatus`) | `ATTENDEE;CN=...;PARTSTAT=...:mailto:...` |
+| display, sound and mail alarms (`triggerInterval`, `triggerDate`) | `VALARM` with `TRIGGER:-PT15M` or `TRIGGER;VALUE=DATE-TIME:...` |
+
+- Fetching a property for every event at once is one Apple Event per property per calendar.
+  Alarms and attendees are elements, not properties, so they are fetched per event, but only for events that have any (check `cal.events.attendees.length` in bulk first, if JXA allows; otherwise per event).
+- The JXA program also gives each event its file-name date, `YYYY-mm-dd HHMMSS` or `YYYY-mm-dd`, in local time.
+- Implementation step: time a large calendar.
+  If fetching every event is too slow, fetch the bulk properties first, then the per-event elements.
+
+## Building the file
+
+`jq` builds each file's text from its JSON line, with the shared iCalendar helpers, in memory.
+It builds every event's text once to give the wanted stream its size, then, after the join, again for only the events that changed, which are written straight into `DEST`, as the shared plan describes.
+Nothing is written for an unchanged event.
+
+```text
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Paul Beard//eventdump 1.0.0//EN
+CALSCALE:GREGORIAN
+X-WR-CALNAME:Home
+BEGIN:VEVENT
+UID:...
+DTSTAMP:20261201T101500Z
+LAST-MODIFIED:20261201T101500Z
+DTSTART:20261205T093000Z
+DTEND:20261205T100000Z
+SUMMARY:Dentist
+LOCATION:12 High Street\, Bath
+END:VEVENT
+END:VCALENDAR
+```
+
+### Times
+
+- An all-day event uses `DTSTART;VALUE=DATE` and `DTEND;VALUE=DATE`, with `DTEND` the day after the last day, as iCalendar requires.
+  Implementation step: check whether Calendar's `endDate` for an all-day event is already the next midnight, or the end of the last day.
+- A one-off timed event uses UTC (`20261205T093000Z`), which is exact, and needs no time zone definition.
+- A repeating timed event uses floating local time (`DTSTART:20261205T093000`, no `Z`), so that a weekly 09:30 meeting stays at 09:30 across a change to or from summer time.
+  In UTC it would move by an hour for half the year.
+  Floating time is valid iCalendar, but is read in the reader's own time zone; see Limitations.
+- `EXDATE` values use the same form as `DTSTART`.
+
+## Limitations
+
+These expand on the help's `Limitations:`, for the README:
+
+- Subscribed calendars are left out (see above).
+- Calendar's scripting interface doesn't give an event's time zone.
+  One-off events are exact; repeating events are written in the Mac's local time, so they are right as long as they are read in the same time zone.
+- A changed occurrence of a repeating event (one meeting moved to Friday) isn't visible through scripting: the file holds the series, and the change is lost.
+- Attachments, travel time, and the calendar's colour aren't exported.
+- Events in calendars that are hidden or turned off in Calendar's accounts aren't visible to scripting.
+
+## Tests
+
+Following the shared plan, with a stub `osascript` printing fixture events:
+
+- A timed event, an all-day event, a multi-day all-day event, and a repeating event with excluded dates.
+- An event with commas, semicolons, backslashes and newlines in its title, location and notes.
+- An event whose notes make a line longer than 75 bytes, in ASCII and in multi-byte characters: every line is at most 75 bytes, ends with CRLF, and no character is split.
+- Two calendars with the same name, an empty calendar, and a subscribed calendar, which is left out.
+- An event moved to another time: the old file is deleted with `-d`, and the new one written.
+- An event whose details change but whose name doesn't: the file is rewritten, and its modification time is the event's.
