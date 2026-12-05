@@ -1,0 +1,83 @@
+.TH PHOTODUMP 1 2026-12-05 "photodump 1.0.0" "User Commands"
+.SH NAME
+photodump \- clone the original photos and videos in an Apple Photos library
+into a folder per album
+.SH SYNOPSIS
+.B photodump
+.RB [ \-h ]
+.RB [ \-n ]
+.RB [ \-d ]
+.RB [ \-L
+.IR LIBRARY ]
+.I DEST
+.SH DESCRIPTION
+\fBphotodump\fR clones the original photos and videos in an Apple Photos
+library into a folder per album.
+.PP
+It reads the library's own database, and clones each original with
+\fBcp \-c \-p\fR, so the copies take no extra space.
+Albums go under \fIDEST\fR\fB/Albums\fR, inside the folders that hold them in
+Photos, and photos in no album go in \fIDEST\fR\fB/No Album\fR.
+Hidden photos are included.
+A Live Photo's video sits beside its photo, with the same name and
+\fB.mov\fR.
+.PP
+Each file keeps its original name.
+When two photos in the library have the same name, ignoring case, each gets
+the first 8 characters of its id: \fBIMG_1234 1A2B3C4D.HEIC\fR.
+.PP
+Each change is printed on stdout: \fB+\fR and the path for a file cloned,
+\fB\-\fR and the path for a file deleted.
+A file is cloned again when its size or modification time differs from the
+original's.
+.SH OPTIONS
+.TP
+.B \-h
+Show this help.
+.TP
+.B \-n
+Dry run: print the changes without making them.
+.TP
+.B \-d
+Delete files in \fIDEST\fR for photos that are no longer in the library.
+Only files under \fBAlbums\fR and \fBNo Album\fR are deleted.
+.TP
+.BI \-L " LIBRARY"
+Photos library (default: \fB~/Pictures/Photos Library.photoslibrary\fR).
+.TP
+.I DEST
+Destination directory.
+It must already exist.
+.SH EXAMPLES
+Clone the library into a folder, removing deleted photos:
+.PP
+.RS
+.nf
+photodump \-d ~/Photos
+.fi
+.RE
+.SH FILES
+.TP
+.I DEST\fB/Albums\fR
+The albums, inside the folders that hold them.
+.TP
+.I DEST\fB/No Album\fR
+Photos that aren't in any album.
+.SH BUGS
+\fIDEST\fR must be on the same APFS volume as \fILIBRARY\fR.
+.PP
+Edited versions are left out; only originals are cloned.
+.PP
+Originals that are only in iCloud are skipped, with a warning.
+Their existing clones are kept, even with \fB\-d\fR.
+.PP
+iCloud Shared Albums are left out.
+.PP
+The terminal needs Full Disk Access to read the library.
+.SH AUTHOR
+Paul Beard.
+.UR https://paulbeard.name
+.UE
+.SH COPYRIGHT
+Copyright (c) 2026 Paul Beard.
+BSD 2\-Clause licence.

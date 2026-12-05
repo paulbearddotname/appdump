@@ -79,10 +79,10 @@ So `notedump` reads Notes twice: once for every note's details, without bodies, 
 2. `jq` turns those lines into the wanted stream: path, `-` for the size, the modification date, and the note's `id`.
    The size isn't known without the body, so the modification date alone decides whether a note has changed, as the shared plan describes.
 3. After the join, the second JXA program gets the `id` and a target path for each changed note, finds each note with `notes.byId()`, and writes its `body` to the target as UTF-8, through `$.NSString.writeToFileAtomicallyEncodingError`.
-   - The target is the temporary file `.<final name>.tmp` in the note's directory in `DEST`, as the shared plan describes, which the shell then gives the note's modification time with `touch -t`, and moves into place with `mv -f`.
+   - The target is the temporary file `.<final name>.tmp` in the note's directory in `DEST`, as the shared plan describes, which the shell then gives the note's modification time with `touch -d`, and moves into place with `mv -f`.
      So each changed note is written once, straight into `DEST`, and the body never passes through the shell.
    - The pairs are passed as arguments, never spliced into the program text.
-     There can be thousands on a first run, more than one command line holds, so they go through `xargs -0 -n 1000`, and the program is given with `osascript -l JavaScript -e` rather than on stdin, which `xargs` needs for the pairs.
+     There can be thousands on a first run, more than one command line holds, so they go through `xargs -0 -n 200 -s 524288`: 50 notes at a time, in a command line long enough that `xargs` never splits a note's four arguments (macOS `xargs -x` passes one argument at a time, so it can't be used to guarantee this), and the program is given with `osascript -l JavaScript -e` rather than on stdin, which `xargs` needs for the pairs.
    - The program prints the `id` of each note whose body it couldn't read, and the tool warns about each.
 4. With `-n`, the second program isn't run.
 

@@ -27,7 +27,7 @@ Examples:
     eventdump -d ~/Backups/Calendar
 
 Limitations:
-  subscribed calendars are left out
+  subscribed calendars, and other calendars that can't be changed, are left out
   repeating events are written in the Mac's time zone
   changes to one occurrence of a repeating event are lost
   attachments and travel time are left out
@@ -64,11 +64,8 @@ This includes the built-in Birthdays, Holidays and Siri Suggestions calendars.
 
 - Calendar's scripting interface has no "subscribed" property.
   The nearest is `writable`, which is false for subscribed calendars, but also for calendars shared with you read-only.
-- Implementation step: find a test that tells the two apart on macOS 27, in this order of preference:
-  1. A property of the calendar in Calendar's scripting dictionary, or in its JXA object, that names its type or subscription URL.
-  2. The calendar's row in Calendar's own database (`~/Library/Group Containers/group.com.apple.calendar/Calendar.sqlitedb`), read-only, by `calendarIdentifier`; it records the subscription URL.
-     This needs Full Disk Access, as `photodump` does.
-  3. Failing both, leave out calendars that aren't `writable`, and list read-only shared calendars as a limitation.
+- Calendar's scripting dictionary on macOS 27 has no property for a calendar's type or subscription URL, and its database needs Full Disk Access, which `eventdump` shouldn't need.
+  So `eventdump` leaves out calendars that aren't `writable`, and the help's limitations say that calendars that can't be changed, such as ones shared with you read-only, are left out too.
 
 ## Reading Calendar
 

@@ -139,7 +139,7 @@ There is no staging directory: writing every item to disk on every run, only to 
    ```
 
    - `MTIME` is the item's modification time, in seconds since the epoch: for `photodump`, the library file's; for the others, the item's modification date in the app.
-     Every file a tool writes is given this time with `touch -t` (or keeps it, with `cp -p`), so an unchanged item matches its file on every run.
+     Every file a tool writes is given this time with `touch -d` (in UTC, so that the hour repeated when clocks go back is never ambiguous) (or keeps it, with `cp -p`), so an unchanged item matches its file on every run.
    - `SIZE` is the size in bytes of the file the tool would write, when it is known without writing it:
      - `photodump`: the library file's size, from `stat -f`.
      - `eventdump` and `reminderdump`: `jq` builds each `.ics` text in memory anyway, so it gives its size in UTF-8 bytes with `utf8bytelength`, without writing it.
@@ -192,7 +192,7 @@ There is no staging directory: writing every item to disk on every run, only to 
 
 ## Writing files
 
-- When a tool writes a file, rather than cloning one with `cp -c -p`, it writes to a temporary file in the same directory, named `.<final name>.tmp` (`.2026-12-05 093000 Dentist.ics.tmp`), sets its time with `touch -t`, then moves it into place with `mv -f`, so that an interrupted run never leaves half a file.
+- When a tool writes a file, rather than cloning one with `cp -c -p`, it writes to a temporary file in the same directory, named `.<final name>.tmp` (`.2026-12-05 093000 Dentist.ics.tmp`), sets its time with `touch -d` (in UTC, so that the hour repeated when clocks go back is never ambiguous), then moves it into place with `mv -f`, so that an interrupted run never leaves half a file.
   That is one write per changed file; the `mv` only renames it.
   The temporary file is in the same directory, so the `mv` is a rename on the same volume, and replaces the old file in one step.
   A temporary file can be left behind by an interrupted run.
@@ -214,7 +214,7 @@ There is no staging directory: writing every item to disk on every run, only to 
   `jq` reads them twice:
   1. To make the wanted stream (path, size, time, position), after finding clashes.
   2. For `eventdump` and `reminderdump`, after the join, to build the `.ics` text of only the items that changed, given their positions with `--argjson`.
-     It prints three NUL-terminated fields per item (path, `touch -t` time, content), which a `while IFS= read -r -d ''` loop writes into `DEST`.
+     It prints three NUL-terminated fields per item (path, UTC time for `touch -d`, content), which a `while IFS= read -r -d ''` loop writes into `DEST`.
      The content is printed without its last line ending, because `echo` adds it.
      The `.ics` text is built by the same `jq` function in both passes, so the size in the wanted stream is the size of what is written.
 - Dates leave the JXA program in two forms: seconds since the epoch, for times, and the local date (and time) already formatted for the file name.

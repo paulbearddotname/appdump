@@ -1,0 +1,541 @@
+#!/usr/bin/env bash
+
+# Copyright (c) 2026 Paul Beard. All rights reserved.
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions
+# are met:
+# 1. Redistributions of source code must retain the above copyright
+#    notice, this list of conditions and the following disclaimer.
+# 2. Redistributions in binary form must reproduce the above copyright
+#    notice, this list of conditions and the following disclaimer in the
+#    documentation and/or other materials provided with the distribution.
+#
+# THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+# ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+# ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+# FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+# DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+# OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+# HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+# LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+# OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+# SUCH DAMAGE.
+
+# Fail a pipeline if any stage fails, not just the last one
+set -o pipefail
+
+usage ()
+{
+    local SCRIPT_NAME
+
+    SCRIPT_NAME=$(basename -- "$0")
+
+    echo "eventdump version 1.0.0
+Copyright (c) 2026 Paul Beard.
+Website: paulbeard.name
+
+eventdump writes an iCalendar (.ics) file for each event in Apple Calendar, in a folder per calendar.
+
+Usage: ${SCRIPT_NAME:?} [-h] [-n] [-d] DEST
+
+Options:
+ -h   show this help
+ -n   dry run: print the changes without making them
+ -d   delete .ics files in DEST for events that are no longer in Calendar
+ DEST destination directory
+
+Examples:
+  Back up every calendar, removing deleted events
+    ${SCRIPT_NAME:?} -d ~/Backups/Calendar
+
+Limitations:
+  subscribed calendars, and other calendars that can't be changed, are left out
+  repeating events are written in the Mac's time zone
+  changes to one occurrence of a repeating event are lost
+  attachments and travel time are left out" >&2
+}
+
+declare -i DRY_RUN=1 #false
+declare -i DELETE=1 #false
+while getopts hnd OPT
+do
+    case "${OPT?}" in
+        n)
+            DRY_RUN=0 #true
+            ;;
+        d)
+            DELETE=0 #true
+            ;;
+        *)
+            usage
+            [[ "${OPT?}" == h ]]
+            exit
+            ;;
+    esac
+done
+shift $((OPTIND-1))
+
+if [[ $# -ne 1 ]]
+then
+    usage
+    exit 1
+fi
+
+DEST=$1
+if [[ ! "${DEST?}" ]]
+then
+    usage
+    exit 1
+fi
+
+if [[ ! -d "${DEST:?}" ]]
+then
+    echo 'DEST is not a directory' >&2
+    exit 1
+fi
+
+# Wanted and existing records: path, size, modification time, source
+declare -i PATH_C=1 SIZE_C=2 MTIME_C=3 SRC_C=4
+
+# Joined records: the wanted record, then the existing size and modification time
+declare -i DEST_SIZE_C=5 DEST_MTIME_C=6
+
+# Change records: change, path, source, modification time
+declare -i CHANGE_C=1 CHANGE_PATH_C=2 CHANGE_SRC_C=3
+
+# Print each event as a JSON line, and each calendar before its events
+read-calendar ()
+{
+    osascript -l JavaScript <<'EOD'
+ObjC.import('Foundation');
+
+function run() {
+    var stdout = $.NSFileHandle.fileHandleWithStandardOutput;
+
+    function emit(record) {
+        stdout.writeData($(JSON.stringify(record) + '\n').dataUsingEncoding($.NSUTF8StringEncoding));
+    }
+
+    // 32-bit FNV-1a hash of the UTF-8 bytes, as 8 hex digits
+    function hash(text) {
+        var bytes = unescape(encodeURIComponent(text || ''));
+        var h = 0x811c9dc5;
+        for (var i = 0; i < bytes.length; i++) {
+            h = Math.imul(h ^ bytes.charCodeAt(i), 0x01000193) >>> 0;
+        }
+        return ('0000000' + h.toString(16)).slice(-8);
+    }
+
+    function seconds(date) {
+        return date ? Math.floor(date.getTime() / 1000) : null;
+    }
+
+    // One list per event, fetched for all events at once if Calendar allows, else one event at a time
+    function nested(events, count, elements, property) {
+        try {
+            return events[elements][property]();
+        } catch (error) {
+            var values = [];
+            for (var i = 0; i < count; i++) {
+                try {
+                    values.push(events[i][elements][property]());
+                } catch (error2) {
+                    values.push([]);
+                }
+            }
+            return values;
+        }
+    }
+
+    var calendars = Application('Calendar').calendars;
+    var names = calendars.name();
+    var ids = calendars.calendarIdentifier();
+    var writable = calendars.writable();
+
+    for (var c = 0; c < ids.length; c++) {
+        if (!writable[c]) {
+            continue; // Subscribed calendars, and others that can't be changed
+        }
+        emit({type: 'calendar', id: ids[c], name: names[c], hash: hash(ids[c])});
+
+        var events = calendars[c].events;
+        var uids = events.uid();
+        var count = uids.length;
+        if (count === 0) {
+            continue;
+        }
+
+        var summaries = events.summary();
+        var starts = events.startDate();
+        var ends = events.endDate();
+        var alldays = events.alldayEvent();
+        var locations = events.location();
+        var descriptions = events.description();
+        var urls = events.url();
+        var statuses = events.status();
+        var recurrences = events.recurrence();
+        var excludeds = events.excludedDates();
+        var stamps = events.stampDate();
+
+        var attendeeNames = nested(events, count, 'attendees', 'displayName');
+        var attendeeEmails = nested(events, count, 'attendees', 'email');
+        var attendeeStatuses = nested(events, count, 'attendees', 'participationStatus');
+        var alarmKinds = ['displayAlarms', 'soundAlarms', 'mailAlarms'];
+        var alarmIntervals = {};
+        var alarmDates = {};
+        alarmKinds.forEach(function (kind) {
+            alarmIntervals[kind] = nested(events, count, kind, 'triggerInterval');
+            alarmDates[kind] = nested(events, count, kind, 'triggerDate');
+        });
+
+        for (var i = 0; i < count; i++) {
+            var attendees = [];
+            (attendeeEmails[i] || []).forEach(function (email, a) {
+                attendees.push({name: (attendeeNames[i] || [])[a] || null, email: email, status: (attendeeStatuses[i] || [])[a] || null});
+            });
+
+            var alarms = [];
+            alarmKinds.forEach(function (kind) {
+                (alarmIntervals[kind][i] || []).forEach(function (interval, a) {
+                    alarms.push({kind: kind, interval: interval, date: seconds((alarmDates[kind][i] || [])[a])});
+                });
+            });
+
+            emit({
+                type: 'event',
+                calendar: ids[c],
+                uid: uids[i],
+                hash: hash(uids[i]),
+                summary: summaries[i],
+                start: seconds(starts[i]),
+                end: seconds(ends[i]),
+                allday: alldays[i],
+                location: locations[i],
+                description: descriptions[i],
+                url: urls[i],
+                status: statuses[i],
+                recurrence: recurrences[i],
+                excluded: (excludeds[i] || []).map(seconds),
+                stamp: seconds(stamps[i]),
+                attendees: attendees,
+                alarms: alarms
+            });
+        }
+    }
+}
+EOD
+}
+
+# Turn the JSON lines into the wanted records ($PASS wanted), or into the path, time and content of the events at $POSITIONS ($PASS files)
+read -r -d '' EVENTS_JQ <<'EOD'
+# Warn on stderr, passing the input through
+def warn(message): (message + "\n" | stderr) as $ignored | .;
+
+# Make a name safe as a file name
+def clean_name:
+    gsub("[/:]"; "-")
+    | gsub("[\\x00-\\x1f\\x7f]"; " ")
+    | gsub(" +"; " ")
+    | sub("^[ .]+"; "")
+    | sub(" +$"; "");
+
+# A title, cut to 50 characters, so that a name of four-byte characters stays under 255 bytes
+def clean_title:
+    (. // "" | clean_name | .[0:50] | sub(" +$"; "")) as $title
+    | if $title == "" then "Untitled" else $title end;
+
+# A folder name, not cut
+def clean_folder:
+    (. // "" | clean_name) as $name
+    | if $name == "" then "Untitled" else $name end;
+
+# Add each folder's hash to the names of sibling folders that clash
+def unclash_folders:
+    group_by([.parent, (.name | ascii_downcase)])
+    | map(if length > 1 then map(.name += " " + .hash) else . end)
+    | add // [];
+
+# Give each item its path, adding its hash to the names that clash, then " 2", " 3" to any that still do
+def unclash_items:
+    def key: (.dir + "/" + .base + .ext) | ascii_downcase;
+    group_by(key)
+    | map(if length > 1 then map(if .hash then .base += " " + .hash else . end) else . end)
+    | add // []
+    | group_by(key)
+    | map(sort_by(.pos) | to_entries | map(.key as $n | .value | if $n > 0 then .base += " \($n + 1)" | warn("\(.dir)/\(.base)\(.ext) has the same name as another item") else . end))
+    | add // []
+    | map(.path = .dir + "/" + .base + .ext)
+    | sort_by(.pos);
+
+# Escape a TEXT value
+def ics_text: gsub("\\\\"; "\\\\") | gsub(";"; "\\;") | gsub(","; "\\,") | gsub("\r\n|\r|\n"; "\\n");
+
+# Fold a line longer than 75 bytes, without splitting a character
+def ics_fold:
+    if utf8bytelength <= 75 then .
+    else
+        reduce explode[] as $c ({lines: [], line: [], bytes: 0};
+            ($c | if . < 128 then 1 elif . < 2048 then 2 elif . < 65536 then 3 else 4 end) as $n
+            | if .bytes + $n > 75 then .lines += [.line] | .line = [32, $c] | .bytes = 1 + $n
+              else .line += [$c] | .bytes += $n end)
+        | .lines + [.line] | map(implode) | join("\r\n")
+    end;
+
+def ics_utc: floor | strftime("%Y%m%dT%H%M%SZ");
+def ics_local: floor | strflocaltime("%Y%m%dT%H%M%S");
+def ics_date: floor | strflocaltime("%Y%m%d");
+def ics_lines: map(ics_fold) | join("\r\n") + "\r\n";
+
+# A text property, left out when empty
+def ics_prop(name; value): (value // "") as $value | if $value == "" then empty else name + ":" + ($value | ics_text) end;
+
+# A parameter value, quoted when it holds ; : or ,
+def ics_param: gsub("\""; "'") | if test("[;:,]") then "\"" + . + "\"" else . end;
+
+# A start, end or excluded date: a date for all-day events, local time for repeating events, else UTC
+def when($event): if $event.allday then ";VALUE=DATE:" + ics_date elif $event.recurrence then ":" + ics_local else ":" + ics_utc end;
+
+# The day after the last day of an all-day event, for DTEND
+def allday_end($event):
+    ([$event.end // $event.start, $event.start + 1] | max) - 1
+    | strflocaltime("%Y-%m-%d") | strptime("%Y-%m-%d") | mktime + 86400 | strftime("%Y%m%d");
+
+def ics($calendar):
+    . as $e
+    | [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//Paul Beard//eventdump 1.0.0//EN",
+        "CALSCALE:GREGORIAN",
+        ics_prop("X-WR-CALNAME"; $calendar),
+        "BEGIN:VEVENT",
+        ics_prop("UID"; .uid),
+        "DTSTAMP:" + (.stamp // .start | ics_utc),
+        (if .stamp then "LAST-MODIFIED:" + (.stamp | ics_utc) else empty end),
+        "DTSTART" + (.start | when($e)),
+        (if .allday then "DTEND;VALUE=DATE:" + allday_end($e) else "DTEND" + (.end // .start | when($e)) end),
+        ics_prop("SUMMARY"; .summary),
+        ics_prop("LOCATION"; .location),
+        ics_prop("DESCRIPTION"; .description),
+        (if (.url // "") != "" then "URL:" + .url else empty end),
+        ({confirmed: "CONFIRMED", tentative: "TENTATIVE", cancelled: "CANCELLED"}[.status // ""] // empty | "STATUS:" + .),
+        (if (.recurrence // "") != "" then "RRULE:" + (.recurrence | sub("^RRULE:"; "")) else empty end),
+        (.excluded // [] | .[] | "EXDATE" + when($e)),
+        (.attendees // [] | .[] | select((.email // "") != "")
+            | "ATTENDEE"
+              + (if (.name // "") != "" then ";CN=" + (.name | ics_param) else "" end)
+              + ";PARTSTAT=" + ({accepted: "ACCEPTED", declined: "DECLINED", tentative: "TENTATIVE"}[.status // ""] // "NEEDS-ACTION")
+              + ":mailto:" + .email),
+        (.alarms // [] | .[]
+            | "BEGIN:VALARM",
+              "ACTION:" + (if .kind == "soundAlarms" then "AUDIO" else "DISPLAY" end),
+              (if .kind != "soundAlarms" then ics_prop("DESCRIPTION"; $e.summary // "Event") else empty end),
+              (if .date then "TRIGGER;VALUE=DATE-TIME:" + (.date | ics_utc)
+               else "TRIGGER:" + (if (.interval // 0) < 0 then "-" else "" end) + "PT" + (.interval // 0 | if . < 0 then -. else . end | tostring) + "M" end),
+              "END:VALARM"),
+        "END:VEVENT",
+        "END:VCALENDAR"
+      ]
+    | ics_lines;
+
+. as $lines
+| ($lines | map(select(.type == "calendar") | {key: .id, value: .name}) | from_entries) as $calendar_names
+| ($lines | map(select(.type == "calendar") | {id, hash, parent: "", name: (.name | clean_folder)}) | unclash_folders | map({key: .id, value: .name}) | from_entries) as $calendars
+| [$lines | to_entries[] | select(.value.type == "event") | .value + {pos: .key}]
+| map(. + {
+    dir: $calendars[.calendar],
+    base: ((if .allday then "%Y-%m-%d" else "%Y-%m-%d %H%M%S" end) as $format | (.start // 0 | floor | strflocaltime($format)) + " " + (.summary | clean_title)),
+    ext: ".ics",
+    mtime: (.stamp // .start | floor)
+  })
+| unclash_items
+| if $PASS == "wanted" then
+    .[] | [.path, (ics($calendar_names[.calendar] // "") | utf8bytelength), .mtime, .pos] | map(tostring) | join("\t")
+  else
+    ($POSITIONS | map({key: tostring, value: true}) | from_entries) as $positions
+    | sort_by(.path) | .[] | select($positions[.pos | tostring]) | .path, (.mtime | strftime("%Y-%m-%dT%H:%M:%SZ")), (ics($calendar_names[.calendar] // "") | .[:-1])
+  end
+EOD
+
+# Print the argument, followed by a newline, unless it is empty
+lines ()
+{
+    if [[ "${1?}" ]]
+    then
+        echo "${1?}"
+    fi
+}
+
+# Print the existing files of the given extension, and leftover temporary files: path, size, modification time
+existing-files ()
+{
+    local EXT
+
+    EXT=$1
+
+    find . \( -name '.?*' ! \( -type f -name ".*.${EXT:?}.tmp" \) \) -prune -o -type f \( -name "*.${EXT:?}" -o -name ".*.${EXT:?}.tmp" \) -exec stat -f '%N%t%z%t%m' -- {} + |
+
+    # ./path -> path
+    sed -e 's|^\./||' |
+
+    LC_ALL=C sort -t $'\t' -k "${PATH_C:?},${PATH_C:?}"
+}
+
+# Join the wanted and existing records, and print the changes: + to write, - to delete
+find-changes ()
+{
+    local WANTED EXISTING
+
+    WANTED=$1
+    EXISTING=$2
+
+    lines "${WANTED?}" |
+    {
+        lines "${EXISTING?}" |
+
+        LC_ALL=C join -t $'\t' -1 "${PATH_C:?}" -2 "${PATH_C:?}" -a 1 -a 2 -e - \
+                      -o "0,1.${SIZE_C:?},1.${MTIME_C:?},1.${SRC_C:?},2.${SIZE_C:?},2.${MTIME_C:?}" /dev/fd/4 -
+    } 4<&0 |
+
+    # path, size, time, source, DEST size, DEST time -> change, path, source, time
+    awk -F '\t' -v 'OFS=\t' -v "DELETE=${DELETE:?}" \
+        -v "PATH_C=${PATH_C:?}" -v "SIZE_C=${SIZE_C:?}" -v "MTIME_C=${MTIME_C:?}" -v "SRC_C=${SRC_C:?}" \
+        -v "DEST_SIZE_C=${DEST_SIZE_C:?}" -v "DEST_MTIME_C=${DEST_MTIME_C:?}" '
+        $SRC_C == "-" {
+            if (DELETE == 0) print "-", $PATH_C, "-", "-" # Not wanted
+            next
+        }
+        $MTIME_C == "-" {
+            next # Not exportable this run, so its file is kept
+        }
+        $DEST_MTIME_C == "-" || $MTIME_C != $DEST_MTIME_C || ($SIZE_C != "-" && $SIZE_C != $DEST_SIZE_C) {
+            print "+", $PATH_C, $SRC_C, $MTIME_C
+        }'
+}
+
+# Print the - changes, and unless a dry run, delete the files and the directories that leaves empty
+delete-files ()
+{
+    local CHANGE FILE DIR
+    local -i FAILED
+
+    FAILED=0
+    while IFS=$'\t' read -r CHANGE FILE _
+    do
+        if [[ "${CHANGE?}" != - ]]
+        then
+            continue
+        fi
+
+        echo "${CHANGE:?}"$'\t'"${FILE:?}"
+
+        if [[ ${DRY_RUN:?} -eq 0 ]]
+        then
+            continue
+        fi
+
+        if ! rm -f -- "${FILE:?}"
+        then
+            FAILED=1
+            continue
+        fi
+
+        DIR=${FILE:?}
+        while [[ "${DIR?}" == */* ]]
+        do
+            DIR=${DIR%/*}
+            rmdir -- "${DIR:?}" 2>/dev/null ||
+            break
+        done
+    done
+
+    return "${FAILED:?}"
+}
+
+# Print the + changes, for a dry run
+print-writes ()
+{
+    awk -F '\t' -v 'OFS=\t' -v "CHANGE_C=${CHANGE_C:?}" -v "CHANGE_PATH_C=${CHANGE_PATH_C:?}" '
+        $CHANGE_C == "+" {
+            print $CHANGE_C, $CHANGE_PATH_C
+        }'
+}
+
+# Read NUL-terminated path, time and content, and write each file through a temporary file
+write-files ()
+{
+    local FILE TIME CONTENT TMP
+    local -i FAILED
+
+    FAILED=0
+    while IFS= read -r -d '' FILE &&
+          IFS= read -r -d '' TIME &&
+          IFS= read -r -d '' CONTENT
+    do
+        echo "+"$'\t'"${FILE:?}"
+
+        TMP=${FILE%/*}/.${FILE##*/}.tmp
+        if ! { mkdir -p -- "${FILE%/*}" &&
+               echo "${CONTENT?}" >"${TMP:?}" &&
+               touch -d "${TIME:?}" -- "${TMP:?}" &&
+               mv -f -- "${TMP:?}" "${FILE:?}"; }
+        then
+            FAILED=1
+        fi
+    done
+
+    return "${FAILED:?}"
+}
+
+cd -- "${DEST:?}" ||
+exit
+
+if ! JSON=$(read-calendar)
+then
+    echo "Calendar can't be read, allow access in System Settings > Privacy & Security > Automation" >&2
+    exit 1
+fi
+
+WANTED=$(lines "${JSON?}" |
+
+    jq -r -s --arg PASS wanted --slurpfile POSITIONS /dev/null "${EVENTS_JQ:?}" |
+
+    LC_ALL=C sort -t $'\t' -k "${PATH_C:?},${PATH_C:?}") ||
+exit
+
+EXISTING=$(existing-files ics) ||
+exit
+
+if [[ ${DELETE:?} -eq 0 && ! "${WANTED?}" && "${EXISTING?}" ]]
+then
+    echo 'no events read, not deleting' >&2
+    exit 1
+fi
+
+CHANGES=$(find-changes "${WANTED?}" "${EXISTING?}") ||
+exit
+
+declare -i STATUS=0
+
+lines "${CHANGES?}" | delete-files ||
+STATUS=1
+
+if [[ ${DRY_RUN:?} -eq 0 ]]
+then
+    lines "${CHANGES?}" | print-writes
+else
+    POSITIONS=$(lines "${CHANGES?}" | awk -F '\t' -v "CHANGE_C=${CHANGE_C:?}" -v "CHANGE_SRC_C=${CHANGE_SRC_C:?}" '$CHANGE_C == "+" { print $CHANGE_SRC_C }')
+    if [[ "${POSITIONS?}" ]]
+    then
+        lines "${JSON?}" |
+
+        jq -s --raw-output0 --arg PASS files --slurpfile POSITIONS <(lines "${POSITIONS?}") "${EVENTS_JQ:?}" |
+
+        write-files ||
+        STATUS=1
+    fi
+fi
+
+exit "${STATUS:?}"

@@ -46,7 +46,7 @@ A clone takes no extra space, and is almost instant.
   Check that it is a directory containing `database/Photos.sqlite`, else `LIBRARY is not a Photos library` and exit 1.
 - Without `-L`, use the system library.
   Read its path from Photos' preferences, and fall back to `~/Pictures/Photos Library.photoslibrary`.
-  Implementation step: find where macOS 27 records the system library (the `com.apple.Photos` and `com.apple.photolibraryd` domains aren't readable outside their containers), and keep the fallback if it can't be read.
+  Implemented: the system library's path wasn't found in any preferences a script can read (the `com.apple.Photos` and `com.apple.photolibraryd` domains are inside their containers), so the default is `~/Pictures/Photos Library.photoslibrary`, and `-L` names any other.
 - Refuse a `DEST` inside `LIBRARY`, and a `LIBRARY` inside `DEST`.
 
 ### Reading the database

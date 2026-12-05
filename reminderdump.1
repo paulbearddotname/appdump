@@ -1,0 +1,62 @@
+.TH REMINDERDUMP 1 2026-12-05 "reminderdump 1.0.0" "User Commands"
+.SH NAME
+reminderdump \- write an iCalendar (.ics) file for each incomplete reminder in
+Apple Reminders, in a folder per list
+.SH SYNOPSIS
+.B reminderdump
+.RB [ \-h ]
+.RB [ \-n ]
+.RB [ \-d ]
+.I DEST
+.SH DESCRIPTION
+\fBreminderdump\fR writes an iCalendar (.ics) file for each incomplete
+reminder in Apple Reminders, in a folder per list.
+.PP
+Each file is named after the reminder's due date and title:
+\fB2026\-12\-10 170000 Send invoice.ics\fR, \fB2026\-12\-05 Milk.ics\fR for
+one due on a day, or \fBBuy stamps.ics\fR for one with no due date.
+When two reminders in a list would get the same name, each gets a short hash
+of its id.
+.PP
+Each change is printed on stdout: \fB+\fR and the path for a file written,
+\fB\-\fR and the path for a file deleted.
+Only reminders whose file is missing, or differs in size or modification
+time, are written, and each file is written to a temporary file first.
+.SH OPTIONS
+.TP
+.B \-h
+Show this help.
+.TP
+.B \-n
+Dry run: print the changes without making them.
+.TP
+.B \-d
+Delete .ics files in \fIDEST\fR for reminders that are completed or no
+longer in Reminders, and leftover temporary files.
+.TP
+.I DEST
+Destination directory.
+It must already exist.
+.SH EXAMPLES
+Back up every list, removing completed and deleted reminders:
+.PP
+.RS
+.nf
+reminderdump \-d ~/Backups/Reminders
+.fi
+.RE
+.SH BUGS
+Completed reminders are left out.
+.PP
+Repeat rules are lost, so a repeating reminder is written once.
+.PP
+Subtasks are written as separate reminders.
+.PP
+Tags, sections, URLs, images and location alerts are left out.
+.SH AUTHOR
+Paul Beard.
+.UR https://paulbeard.name
+.UE
+.SH COPYRIGHT
+Copyright (c) 2026 Paul Beard.
+BSD 2\-Clause licence.

@@ -1,0 +1,494 @@
+#!/usr/bin/env bash
+
+# Copyright (c) 2026 Paul Beard. All rights reserved.
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions
+# are met:
+# 1. Redistributions of source code must retain the above copyright
+#    notice, this list of conditions and the following disclaimer.
+# 2. Redistributions in binary form must reproduce the above copyright
+#    notice, this list of conditions and the following disclaimer in the
+#    documentation and/or other materials provided with the distribution.
+#
+# THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+# ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+# ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+# FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+# DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+# OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+# HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+# LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+# OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+# SUCH DAMAGE.
+
+# Fail a pipeline if any stage fails, not just the last one
+set -o pipefail
+
+usage ()
+{
+    local SCRIPT_NAME
+
+    SCRIPT_NAME=$(basename -- "$0")
+
+    echo "notedump version 1.0.0
+Copyright (c) 2026 Paul Beard.
+Website: paulbeard.name
+
+notedump writes an HTML file for each note in Apple Notes, in a folder per account and folder.
+
+Usage: ${SCRIPT_NAME:?} [-h] [-n] [-d] DEST
+
+Options:
+ -h   show this help
+ -n   dry run: print the changes without making them
+ -d   delete .html files in DEST for notes that are no longer in Notes
+ DEST destination directory
+
+Examples:
+  Back up every note, removing deleted notes
+    ${SCRIPT_NAME:?} -d ~/Backups/Notes
+
+Limitations:
+  locked notes are skipped unless they are unlocked in Notes
+  attachments other than images are left out
+  checklist items lose their ticks" >&2
+}
+
+declare -i DRY_RUN=1 #false
+declare -i DELETE=1 #false
+while getopts hnd OPT
+do
+    case "${OPT?}" in
+        n)
+            DRY_RUN=0 #true
+            ;;
+        d)
+            DELETE=0 #true
+            ;;
+        *)
+            usage
+            [[ "${OPT?}" == h ]]
+            exit
+            ;;
+    esac
+done
+shift $((OPTIND-1))
+
+if [[ $# -ne 1 ]]
+then
+    usage
+    exit 1
+fi
+
+DEST=$1
+if [[ ! "${DEST?}" ]]
+then
+    usage
+    exit 1
+fi
+
+if [[ ! -d "${DEST:?}" ]]
+then
+    echo 'DEST is not a directory' >&2
+    exit 1
+fi
+
+# Wanted and existing records: path, size, modification time, source
+declare -i PATH_C=1 SIZE_C=2 MTIME_C=3 SRC_C=4
+
+# Joined records: the wanted record, then the existing size and modification time
+declare -i DEST_SIZE_C=5 DEST_MTIME_C=6
+
+# Change records: change, path, source, modification time
+declare -i CHANGE_C=1 CHANGE_PATH_C=2
+
+# Print each account and folder, then each note, as JSON lines, without the notes' bodies
+read-notes ()
+{
+    osascript -l JavaScript <<'EOJ'
+ObjC.import('Foundation');
+
+function run() {
+    var stdout = $.NSFileHandle.fileHandleWithStandardOutput;
+
+    function emit(record) {
+        stdout.writeData($(JSON.stringify(record) + '\n').dataUsingEncoding($.NSUTF8StringEncoding));
+    }
+
+    // 32-bit FNV-1a hash of the UTF-8 bytes, as 8 hex digits
+    function hash(text) {
+        var bytes = unescape(encodeURIComponent(text || ''));
+        var h = 0x811c9dc5;
+        for (var i = 0; i < bytes.length; i++) {
+            h = Math.imul(h ^ bytes.charCodeAt(i), 0x01000193) >>> 0;
+        }
+        return ('0000000' + h.toString(16)).slice(-8);
+    }
+
+    function seconds(date) {
+        return date ? Math.floor(date.getTime() / 1000) : null;
+    }
+
+    var accounts = Application('Notes').accounts;
+    var accountIds = accounts.id();
+    var accountNames = accounts.name();
+    var seen = {};
+
+    for (var a = 0; a < accountIds.length; a++) {
+        emit({type: 'folder', id: accountIds[a], name: accountNames[a], parent: '', hash: hash(accountIds[a])});
+
+        var queue = [{folders: accounts[a].folders, parent: accountIds[a]}];
+        while (queue.length > 0) {
+            var next = queue.shift();
+            var folderIds = next.folders.id();
+            var folderNames = next.folders.name();
+
+            for (var f = 0; f < folderIds.length; f++) {
+                if (seen[folderIds[f]]) {
+                    continue;
+                }
+                seen[folderIds[f]] = true;
+
+                var folder = next.folders[f];
+                var parent = next.parent;
+                try {
+                    parent = folder.container().id();
+                } catch (error) {
+                    // Keep the folder it was listed in
+                }
+                if (parent === accountIds[a] && folderNames[f] === 'Recently Deleted') {
+                    continue;
+                }
+                emit({type: 'folder', id: folderIds[f], name: folderNames[f], parent: parent, hash: hash(folderIds[f])});
+                queue.push({folders: folder.folders, parent: folderIds[f]});
+
+                var notes = folder.notes;
+                var noteIds = notes.id();
+                if (noteIds.length === 0) {
+                    continue;
+                }
+                var noteNames = notes.name();
+                var created = notes.creationDate();
+                var modified = notes.modificationDate();
+                var locked = notes.passwordProtected();
+
+                for (var n = 0; n < noteIds.length; n++) {
+                    emit({
+                        type: 'note',
+                        folder: folderIds[f],
+                        id: noteIds[n],
+                        hash: hash(noteIds[n]),
+                        name: noteNames[n],
+                        created: seconds(created[n]),
+                        modified: seconds(modified[n]),
+                        locked: locked[n]
+                    });
+                }
+            }
+        }
+    }
+}
+EOJ
+}
+
+# Write the body of each note given as id, temporary file, file and time, and print ok, temporary file, file and time for each one written
+read -r -d '' NOTE_BODIES_JS <<'EOJ'
+ObjC.import('Foundation');
+
+function run(argv) {
+    var stdout = $.NSFileHandle.fileHandleWithStandardOutput;
+
+    function print(fields) {
+        stdout.writeData($(fields.join('\t') + '\n').dataUsingEncoding($.NSUTF8StringEncoding));
+    }
+
+    var notes = Application('Notes').notes;
+
+    for (var i = 0; i + 3 < argv.length; i += 4) {
+        var id = argv[i], tmp = argv[i + 1], file = argv[i + 2], time = argv[i + 3];
+        var name = file, locked = false, body = null;
+        try {
+            var note = notes.byId(id);
+            name = note.name();
+            locked = note.passwordProtected();
+            body = note.body();
+        } catch (error) {
+            body = null;
+        }
+
+        if (body === null || body === undefined || (locked && body === '')) {
+            if (locked) {
+                console.log(name + ' is locked'); // console.log writes to stderr
+            } else {
+                console.log(name + " can't be read");
+                print(['failed', tmp, file, time]);
+            }
+            continue;
+        }
+
+        if (!$(body).writeToFileAtomicallyEncodingError(tmp, false, $.NSUTF8StringEncoding, null)) {
+            console.log(file + " can't be written");
+            print(['failed', tmp, file, time]);
+            continue;
+        }
+        print(['ok', tmp, file, time]);
+    }
+}
+EOJ
+
+# Turn the JSON lines into the wanted records: path, size (unknown), modification time, note id
+read -r -d '' NOTES_JQ <<'EOD'
+# Warn on stderr, passing the input through
+def warn(message): (message + "\n" | stderr) as $ignored | .;
+
+# Make a name safe as a file name
+def clean_name:
+    gsub("[/:]"; "-")
+    | gsub("[\\x00-\\x1f\\x7f]"; " ")
+    | gsub(" +"; " ")
+    | sub("^[ .]+"; "")
+    | sub(" +$"; "");
+
+# A title, cut to 50 characters, so that a name of four-byte characters stays under 255 bytes
+def clean_title:
+    (. // "" | clean_name | .[0:50] | sub(" +$"; "")) as $title
+    | if $title == "" then "Untitled" else $title end;
+
+# A folder name, not cut
+def clean_folder:
+    (. // "" | clean_name) as $name
+    | if $name == "" then "Untitled" else $name end;
+
+# Add each folder's hash to the names of sibling folders that clash
+def unclash_folders:
+    group_by([.parent, (.name | ascii_downcase)])
+    | map(if length > 1 then map(.name += " " + .hash) else . end)
+    | add // [];
+
+# Give each item its path, adding its hash to the names that clash, then " 2", " 3" to any that still do
+def unclash_items:
+    def key: (.dir + "/" + .base + .ext) | ascii_downcase;
+    group_by(key)
+    | map(if length > 1 then map(if .hash then .base += " " + .hash else . end) else . end)
+    | add // []
+    | group_by(key)
+    | map(sort_by(.pos) | to_entries | map(.key as $n | .value | if $n > 0 then .base += " \($n + 1)" | warn("\(.dir)/\(.base)\(.ext) has the same name as another item") else . end))
+    | add // []
+    | map(.path = .dir + "/" + .base + .ext)
+    | sort_by(.pos);
+
+# The folder names from an account down to a folder
+def folder_path($folders; $id; $depth):
+    ($folders[$id]) as $folder
+    | if $folder == null or $depth > 100 then [] else folder_path($folders; $folder.parent; $depth + 1) + [$folder.name] end;
+
+. as $lines
+| ($lines | map(select(.type == "folder") | {id, hash, parent, name: (.name | clean_folder)}) | unclash_folders | map({key: .id, value: .}) | from_entries) as $folders
+| [$lines | to_entries[] | select(.value.type == "note") | .value + {pos: .key}]
+| map(. + {
+    dir: (folder_path($folders; .folder; 0) | join("/")),
+    base: ((.created // 0 | floor | strflocaltime("%Y-%m-%d %H%M%S")) + " " + (.name | clean_title)),
+    ext: ".html",
+    mtime: (.modified // .created // 0 | floor)
+  })
+| unclash_items
+| .[] | [.path, "-", .mtime, .id] | map(tostring) | join("\t")
+EOD
+
+# Print the argument, followed by a newline, unless it is empty
+lines ()
+{
+    if [[ "${1?}" ]]
+    then
+        echo "${1?}"
+    fi
+}
+
+# Print the existing files of the given extension, and leftover temporary files: path, size, modification time
+existing-files ()
+{
+    local EXT
+
+    EXT=$1
+
+    find . \( -name '.?*' ! \( -type f -name ".*.${EXT:?}.tmp" \) \) -prune -o -type f \( -name "*.${EXT:?}" -o -name ".*.${EXT:?}.tmp" \) -exec stat -f '%N%t%z%t%m' -- {} + |
+
+    # ./path -> path
+    sed -e 's|^\./||' |
+
+    LC_ALL=C sort -t $'\t' -k "${PATH_C:?},${PATH_C:?}"
+}
+
+# Join the wanted and existing records, and print the changes: + to write, - to delete
+find-changes ()
+{
+    local WANTED EXISTING
+
+    WANTED=$1
+    EXISTING=$2
+
+    lines "${WANTED?}" |
+    {
+        lines "${EXISTING?}" |
+
+        LC_ALL=C join -t $'\t' -1 "${PATH_C:?}" -2 "${PATH_C:?}" -a 1 -a 2 -e - \
+                      -o "0,1.${SIZE_C:?},1.${MTIME_C:?},1.${SRC_C:?},2.${SIZE_C:?},2.${MTIME_C:?}" /dev/fd/4 -
+    } 4<&0 |
+
+    # path, size, time, source, DEST size, DEST time -> change, path, source, time
+    awk -F '\t' -v 'OFS=\t' -v "DELETE=${DELETE:?}" \
+        -v "PATH_C=${PATH_C:?}" -v "SIZE_C=${SIZE_C:?}" -v "MTIME_C=${MTIME_C:?}" -v "SRC_C=${SRC_C:?}" \
+        -v "DEST_SIZE_C=${DEST_SIZE_C:?}" -v "DEST_MTIME_C=${DEST_MTIME_C:?}" '
+        $SRC_C == "-" {
+            if (DELETE == 0) print "-", $PATH_C, "-", "-" # Not wanted
+            next
+        }
+        $MTIME_C == "-" {
+            next # Not exportable this run, so its file is kept
+        }
+        $DEST_MTIME_C == "-" || $MTIME_C != $DEST_MTIME_C || ($SIZE_C != "-" && $SIZE_C != $DEST_SIZE_C) {
+            print "+", $PATH_C, $SRC_C, $MTIME_C
+        }'
+}
+
+# Print the - changes, and unless a dry run, delete the files and the directories that leaves empty
+delete-files ()
+{
+    local CHANGE FILE DIR
+    local -i FAILED
+
+    FAILED=0
+    while IFS=$'\t' read -r CHANGE FILE _
+    do
+        if [[ "${CHANGE?}" != - ]]
+        then
+            continue
+        fi
+
+        echo "${CHANGE:?}"$'\t'"${FILE:?}"
+
+        if [[ ${DRY_RUN:?} -eq 0 ]]
+        then
+            continue
+        fi
+
+        if ! rm -f -- "${FILE:?}"
+        then
+            FAILED=1
+            continue
+        fi
+
+        DIR=${FILE:?}
+        while [[ "${DIR?}" == */* ]]
+        do
+            DIR=${DIR%/*}
+            rmdir -- "${DIR:?}" 2>/dev/null ||
+            break
+        done
+    done
+
+    return "${FAILED:?}"
+}
+
+# Print the + changes, for a dry run
+print-writes ()
+{
+    awk -F '\t' -v 'OFS=\t' -v "CHANGE_C=${CHANGE_C:?}" -v "CHANGE_PATH_C=${CHANGE_PATH_C:?}" '
+        $CHANGE_C == "+" {
+            print $CHANGE_C, $CHANGE_PATH_C
+        }'
+}
+
+# Pass each + change to Notes as id, temporary file, file and time, to write the note's body
+request-bodies ()
+{
+    local CHANGE FILE SRC MTIME
+
+    while IFS=$'\t' read -r CHANGE FILE SRC MTIME
+    do
+        if [[ "${CHANGE?}" == + ]] &&
+           mkdir -p -- "${FILE%/*}"
+        then
+            echo "${SRC:?}"$'\t'"${FILE%/*}/.${FILE##*/}.tmp"$'\t'"${FILE:?}"$'\t'"${MTIME:?}"
+        fi
+    done |
+
+    tr '\t\n' '\0\0' |
+
+    # Thousands of notes don't fit one command line, so pass them 50 at a time.
+    # 200 arguments of at most 1 KiB each always fit in 512 KiB, so xargs never splits a note's four arguments (macOS xargs -x passes one at a time)
+    xargs -0 -r -n 200 -s 524288 -- osascript -l JavaScript -e "${NOTE_BODIES_JS:?}"
+}
+
+# Give each body written its note's time, and move it into place
+move-notes ()
+{
+    local RESULT TMP FILE MTIME TIME
+    local -i FAILED
+
+    FAILED=0
+    while IFS=$'\t' read -r RESULT TMP FILE MTIME
+    do
+        if [[ "${RESULT?}" != ok ]]
+        then
+            FAILED=1
+            continue
+        fi
+
+        echo "+"$'\t'"${FILE:?}"
+
+        if ! { TIME=$(date -u -r "${MTIME:?}" '+%Y-%m-%dT%H:%M:%SZ') &&
+               touch -d "${TIME:?}" -- "${TMP:?}" &&
+               mv -f -- "${TMP:?}" "${FILE:?}"; }
+        then
+            FAILED=1
+        fi
+    done
+
+    return "${FAILED:?}"
+}
+
+cd -- "${DEST:?}" ||
+exit
+
+if ! JSON=$(read-notes)
+then
+    echo "Notes can't be read, allow access in System Settings > Privacy & Security > Automation" >&2
+    exit 1
+fi
+
+WANTED=$(lines "${JSON?}" |
+
+    jq -r -s "${NOTES_JQ:?}" |
+
+    LC_ALL=C sort -t $'\t' -k "${PATH_C:?},${PATH_C:?}") ||
+exit
+
+EXISTING=$(existing-files html) ||
+exit
+
+if [[ ${DELETE:?} -eq 0 && ! "${WANTED?}" && "${EXISTING?}" ]]
+then
+    echo 'no notes read, not deleting' >&2
+    exit 1
+fi
+
+CHANGES=$(find-changes "${WANTED?}" "${EXISTING?}") ||
+exit
+
+declare -i STATUS=0
+
+lines "${CHANGES?}" | delete-files ||
+STATUS=1
+
+if [[ ${DRY_RUN:?} -eq 0 ]]
+then
+    lines "${CHANGES?}" | print-writes
+else
+    lines "${CHANGES?}" | request-bodies | move-notes ||
+    STATUS=1
+fi
+
+exit "${STATUS:?}"

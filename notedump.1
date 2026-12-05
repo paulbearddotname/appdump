@@ -1,0 +1,63 @@
+.TH NOTEDUMP 1 2026-12-05 "notedump 1.0.0" "User Commands"
+.SH NAME
+notedump \- write an HTML file for each note in Apple Notes, in a folder per
+account and folder
+.SH SYNOPSIS
+.B notedump
+.RB [ \-h ]
+.RB [ \-n ]
+.RB [ \-d ]
+.I DEST
+.SH DESCRIPTION
+\fBnotedump\fR writes an HTML file for each note in Apple Notes, in a folder
+per account and folder.
+.PP
+Each file holds the note's HTML exactly as Notes gives it, and is named after
+the date the note was created and its title:
+\fB2026\-12\-05 090412 Shopping list.html\fR.
+When two notes in a folder would get the same name, each gets a short hash of
+its id.
+The Recently Deleted folder is left out.
+.PP
+Each change is printed on stdout: \fB+\fR and the path for a file written,
+\fB\-\fR and the path for a file deleted.
+A note is written only when its file is missing, or its modification time
+differs, and only those notes' bodies are fetched from Notes.
+Each file is written to a temporary file first.
+.SH OPTIONS
+.TP
+.B \-h
+Show this help.
+.TP
+.B \-n
+Dry run: print the changes without making them.
+.TP
+.B \-d
+Delete .html files in \fIDEST\fR for notes that are no longer in Notes, and
+leftover temporary files.
+.TP
+.I DEST
+Destination directory.
+It must already exist.
+.SH EXAMPLES
+Back up every note, removing deleted notes:
+.PP
+.RS
+.nf
+notedump \-d ~/Backups/Notes
+.fi
+.RE
+.SH BUGS
+Locked notes are skipped unless they are unlocked in Notes.
+Their existing files are kept, even with \fB\-d\fR.
+.PP
+Attachments other than images are left out.
+.PP
+Checklist items lose their ticks.
+.SH AUTHOR
+Paul Beard.
+.UR https://paulbeard.name
+.UE
+.SH COPYRIGHT
+Copyright (c) 2026 Paul Beard.
+BSD 2\-Clause licence.

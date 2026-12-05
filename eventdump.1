@@ -1,0 +1,63 @@
+.TH EVENTDUMP 1 2026-12-05 "eventdump 1.0.0" "User Commands"
+.SH NAME
+eventdump \- write an iCalendar (.ics) file for each event in Apple Calendar,
+in a folder per calendar
+.SH SYNOPSIS
+.B eventdump
+.RB [ \-h ]
+.RB [ \-n ]
+.RB [ \-d ]
+.I DEST
+.SH DESCRIPTION
+\fBeventdump\fR writes an iCalendar (.ics) file for each event in Apple
+Calendar, in a folder per calendar.
+.PP
+Each file is named after the event's start and title:
+\fB2026\-12\-05 093000 Dentist.ics\fR, or \fB2026\-12\-25 Christmas Day.ics\fR
+for an all\-day event.
+When two events in a calendar would get the same name, each gets a short hash
+of its id.
+.PP
+Each change is printed on stdout: \fB+\fR and the path for a file written,
+\fB\-\fR and the path for a file deleted.
+Only events whose file is missing, or differs in size or modification time,
+are written, and each file is written to a temporary file first.
+.SH OPTIONS
+.TP
+.B \-h
+Show this help.
+.TP
+.B \-n
+Dry run: print the changes without making them.
+.TP
+.B \-d
+Delete .ics files in \fIDEST\fR for events that are no longer in Calendar,
+and leftover temporary files.
+.TP
+.I DEST
+Destination directory.
+It must already exist.
+.SH EXAMPLES
+Back up every calendar, removing deleted events:
+.PP
+.RS
+.nf
+eventdump \-d ~/Backups/Calendar
+.fi
+.RE
+.SH BUGS
+Subscribed calendars, and other calendars that can't be changed, are left
+out.
+.PP
+Repeating events are written in the Mac's time zone.
+.PP
+Changes to one occurrence of a repeating event are lost.
+.PP
+Attachments and travel time are left out.
+.SH AUTHOR
+Paul Beard.
+.UR https://paulbeard.name
+.UE
+.SH COPYRIGHT
+Copyright (c) 2026 Paul Beard.
+BSD 2\-Clause licence.
