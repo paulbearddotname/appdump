@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+
+# Exit on the first failing command. bash 3.2 ignores a failing [[ ]], so each check ends with || exit.
+set -e
+
+not ()
+{
+    ! "$@"
+}
+
+cd -- "$(dirname -- "$0")"
+
+T=$(mktemp -d -- "${TMPDIR:-/tmp}/$(basename -- "$0").XXXXXX")
+
+_trap ()
+{
+    rm -rf -- "${T:?}"
+}
+trap _trap EXIT
+
+trap 'echo "Error on line $LINENO." >&2' ERR
+
+# Run a tool and keep its stdout in $OUT
+run ()
+{
+    OUT=$("$@")
+}
+
+# Check that $OUT has exactly the given lines, in any order
+expect ()
+{
+    local EXPECTED ACTUAL
+
+    EXPECTED=$(for LINE in "$@"; do echo "${LINE?}"; done | LC_ALL=C sort)
+    ACTUAL=$(echo -n "${OUT?}" | LC_ALL=C sort)
+    if [[ "${ACTUAL?}" != "${EXPECTED?}" ]]
+    then
+        echo "Expected:" >&2
+        echo "${EXPECTED?}" >&2
+        echo "Got:" >&2
+        echo "${ACTUAL?}" >&2
+        return 1
+    fi
+}
+
+# Start a fresh DEST
+reset ()
+{
+    rm -rf -- "${T:?}/dest"
+    mkdir -- "${T:?}/dest"
+    DEST=${T:?}/dest
+}
+
+echo 'Testing photodump with -h, an unknown option, the wrong number of arguments, an empty DEST, and a missing DEST' >&2
+
+reset
+./photodump -h 2>/dev/null
+not ./photodump -x "${DEST:?}" 2>/dev/null
+not ./photodump 2>/dev/null
+not ./photodump "${DEST:?}" "${DEST:?}" 2>/dev/null
+not ./photodump '' 2>/dev/null
+not ./photodump "${T:?}/missing" 2>/dev/null
+
+echo 'Testing photodump' >&2
+
+reset
+LIBRARY=${T:?}/Library.photoslibrary
+mkdir -p -- "${LIBRARY:?}/database" "${LIBRARY:?}/originals/A" "${LIBRARY:?}/originals/B"
+sqlite3 -- "${LIBRARY:?}/database/Photos.sqlite" <<'EOD'
+CREATE TABLE ZASSET (Z_PK INTEGER PRIMARY KEY, ZUUID TEXT, ZDIRECTORY TEXT, ZFILENAME TEXT, ZKINDSUBTYPE INTEGER, ZTRASHEDSTATE INTEGER, ZHIDDEN INTEGER, ZADJUSTMENTSSTATE INTEGER);
+CREATE TABLE ZADDITIONALASSETATTRIBUTES (Z_PK INTEGER PRIMARY KEY, ZASSET INTEGER, ZORIGINALFILENAME TEXT);
+CREATE TABLE ZGENERICALBUM (Z_PK INTEGER PRIMARY KEY, ZUUID TEXT, ZTITLE TEXT, ZKIND INTEGER, ZPARENTFOLDER INTEGER, ZTRASHEDSTATE INTEGER);
+CREATE TABLE Z_30ASSETS (Z_30ALBUMS INTEGER, Z_3ASSETS INTEGER, Z_FOK_3ASSETS INTEGER);
+INSERT INTO ZGENERICALBUM VALUES
+    (1, 'ROOT0000', NULL, 3999, NULL, 0),
+    (2, 'FOLD0000', 'Holidays', 4000, 1, 0),
+    (3, 'ALB10000', 'Italy 2026', 2, 2, 0),
+    (4, 'ALB20000', 'Cats', 2, 1, 0),
+    (5, 'ALB30000', 'cats', 2, 1, 0),
+    (6, 'SMRT0000', 'Smart', 2000, 1, 0),
+    (7, 'TRSH0000', 'Trashed', 2, 1, 1),
+    (8, 'NOAL0000', 'No Album', 2, 1, 0),
+    (9, 'HIDE0000', 'hidden', 2, 1, 0);
+INSERT INTO ZASSET VALUES
+    (1, 'AAAAAAAA-1', 'A', 'AAAAAAAA-1.heic', 0, 0, 0, 0),
+    (2, 'BBBBBBBB-2', 'B', 'BBBBBBBB-2.heic', 2, 0, 1, 0),
+    (3, 'CCCCCCCC-3', 'A', 'CCCCCCCC-3.heic', 0, 0, 0, 0),
+    (4, 'DDDDDDDD-4', 'A', 'DDDDDDDD-4.heic', 0, 1, 0, 0),
+    (5, 'EEEEEEEE-5', 'B', 'EEEEEEEE-5.mov', 0, 0, 0, 0),
+    (6, 'FFFFFFFF-6', 'B', 'FFFFFFFF-6.jpeg', 0, 0, 0, 0),
+    (7, 'GGGGGGGG-7', 'A', 'GGGGGGGG-7.png', 0, 0, 1, 0),
+    (8, 'HHHHHHHH-8', 'A', 'HHHHHHHH-8.heic', 0, 0, 0, 1);
+INSERT INTO ZADDITIONALASSETATTRIBUTES VALUES
+    (1, 1, 'IMG_0001.HEIC'),
+    (2, 2, 'IMG_0002.HEIC'),
+    (3, 3, 'img_0001.heic'),
+    (4, 4, 'IMG_0004.HEIC'),
+    (5, 5, 'IMG_0002.MOV'),
+    (6, 7, 'Secret.png'),
+    (7, 8, 'IMG_0001.HEIC');
+INSERT INTO Z_30ASSETS VALUES (3, 1, 1), (4, 1, 1), (5, 2, 1), (5, 5, 1), (6, 6, 1), (7, 6, 1), (8, 6, 1), (9, 2, 1), (3, 8, 1);
+EOD
+for FILE in A/AAAAAAAA-1.heic B/BBBBBBBB-2.heic B/BBBBBBBB-2_3.mov A/DDDDDDDD-4.heic B/EEEEEEEE-5.mov B/FFFFFFFF-6.jpeg A/GGGGGGGG-7.png A/HHHHHHHH-8.heic
+do
+    echo "${FILE:?}" >"${LIBRARY:?}/originals/${FILE:?}"
+done
+mkdir -p -- "${LIBRARY:?}/resources/renders/A"
+echo 'edited' >"${LIBRARY:?}/resources/renders/A/HHHHHHHH-8_1_201_a.jpeg"
+
+PHOTOS=(
+    "+	Cats/IMG_0001 AAAAAAAA-1.HEIC"
+    "+	Hidden/IMG_0002.HEIC"
+    "+	Hidden/IMG_0002.mov"
+    "+	Hidden/Secret.png"
+    "+	Italy 2026/IMG_0001 AAAAAAAA-1.HEIC"
+    "+	Italy 2026/IMG_0001 HHHHHHHH-8.HEIC"
+    "+	cats/IMG_0002.HEIC"
+    "+	cats/IMG_0002.MOV"
+    "+	cats/IMG_0002.mov"
+    "+	hidden/IMG_0002.HEIC"
+    "+	hidden/IMG_0002.mov"
+    "+	No Album/FFFFFFFF-6.jpeg"
+)
+
+not ./photodump -L "${T:?}/bin" "${DEST:?}" 2>/dev/null
+not ./photodump -L "${LIBRARY:?}" "${LIBRARY:?}/originals" 2>/dev/null
+
+run ./photodump -n -L "${LIBRARY:?}" "${DEST:?}" 2>/dev/null
+expect "${PHOTOS[@]}"
+[[ ! "$(ls -A -- "${DEST:?}")" ]] || exit
+
+# The video IMG_0002.MOV and the Live Photo's video IMG_0002.mov are both in cats, so only the one whose path sorts first, the video's, is cloned.
+# The albums Cats and cats share the folder Cats on disk.
+# IMG_0001.HEIC, its copy, and img_0001.heic have the same name, ignoring case, so each has its id in its name.
+# The hidden Live Photo is in Hidden as well as cats, and the hidden Secret.png, in no album, is only in Hidden.
+# The hidden Live Photo is also in the album hidden, which shares the folder Hidden, so its second copies there are warned about.
+WARNINGS=$(./photodump -L "${LIBRARY:?}" "${DEST:?}" 2>&1 >/dev/null)
+[[ "${WARNINGS?}" == "img_0001 CCCCCCCC-3.heic is not downloaded
+cats/IMG_0002.mov already exists, so it isn't cloned, as more than one photo or album has that name
+hidden/IMG_0002.HEIC already exists, so it isn't cloned, as more than one photo or album has that name
+hidden/IMG_0002.mov already exists, so it isn't cloned, as more than one photo or album has that name" ]] || exit
+cmp -- "${LIBRARY:?}/originals/A/AAAAAAAA-1.heic" "${DEST:?}/Italy 2026/IMG_0001 AAAAAAAA-1.HEIC"
+cmp -- "${LIBRARY:?}/originals/A/HHHHHHHH-8.heic" "${DEST:?}/Italy 2026/IMG_0001 HHHHHHHH-8.HEIC"
+cmp -- "${LIBRARY:?}/originals/B/EEEEEEEE-5.mov" "${DEST:?}/Cats/IMG_0002.MOV"
+[[ "$(stat -f '%m' -- "${LIBRARY:?}/originals/B/EEEEEEEE-5.mov")" == "$(stat -f '%m' -- "${DEST:?}/Cats/IMG_0002.MOV")" ]] || exit
+
+# The Live Photo's IMG_0002.mov is tried, and warned about, on every run.
+# The hidden Live Photo's second copies match the files in Hidden, so they are no longer tried.
+run ./photodump -L "${LIBRARY:?}" "${DEST:?}" 2>/dev/null
+expect "+	cats/IMG_0002.mov"
+
+echo 'Testing photodump with a photo removed from an album, one deleted, and one whose original is not downloaded' >&2
+
+echo 'foreign' >"${DEST:?}/readme.txt"
+echo 'kept' >"${DEST:?}/No Album/img_0001 CCCCCCCC-3.heic"
+sqlite3 -- "${LIBRARY:?}/database/Photos.sqlite" "DELETE FROM Z_30ASSETS WHERE Z_30ALBUMS = 4; UPDATE ZASSET SET ZTRASHEDSTATE = 1 WHERE Z_PK = 5;"
+
+# An existing file is never replaced, so the deleted video IMG_0002.MOV stays in place of the Live Photo's IMG_0002.mov
+run ./photodump -d -L "${LIBRARY:?}" "${DEST:?}" 2>/dev/null
+expect "+	cats/IMG_0002.mov" "-	Cats/IMG_0001 AAAAAAAA-1.HEIC"
+cmp -- "${LIBRARY:?}/originals/B/EEEEEEEE-5.mov" "${DEST:?}/Cats/IMG_0002.MOV"
+[[ -f "${DEST:?}/Italy 2026/IMG_0001 AAAAAAAA-1.HEIC" ]] || exit
+[[ -f "${DEST:?}/No Album/img_0001 CCCCCCCC-3.heic" ]] || exit
+[[ -f "${DEST:?}/readme.txt" ]] || exit
+
+echo 'Testing photodump with a missing column, no photos, and a missing table' >&2
+
+cp -- "${LIBRARY:?}/database/Photos.sqlite" "${T:?}/Photos.sqlite"
+sqlite3 -- "${LIBRARY:?}/database/Photos.sqlite" "ALTER TABLE ZADDITIONALASSETATTRIBUTES DROP COLUMN ZORIGINALFILENAME"
+not ./photodump -d -L "${LIBRARY:?}" "${DEST:?}" 2>/dev/null
+[[ -f "${DEST:?}/Italy 2026/IMG_0001 AAAAAAAA-1.HEIC" ]] || exit
+mv -- "${T:?}/Photos.sqlite" "${LIBRARY:?}/database/Photos.sqlite"
+
+# With no photos at all, -d deletes every clone, but not other files.
+# The albums Cats and cats share the folder Cats on disk, so the deletes name it.
+sqlite3 -- "${LIBRARY:?}/database/Photos.sqlite" "UPDATE ZASSET SET ZTRASHEDSTATE = 1"
+run ./photodump -d -L "${LIBRARY:?}" "${DEST:?}" 2>/dev/null
+expect "-	Italy 2026/IMG_0001 AAAAAAAA-1.HEIC" "-	Italy 2026/IMG_0001 HHHHHHHH-8.HEIC" "-	Cats/IMG_0002.HEIC" "-	Cats/IMG_0002.MOV" "-	Hidden/IMG_0002.HEIC" "-	Hidden/IMG_0002.mov" "-	Hidden/Secret.png" "-	No Album/FFFFFFFF-6.jpeg" "-	No Album/img_0001 CCCCCCCC-3.heic"
+[[ -f "${DEST:?}/readme.txt" ]] || exit
+
+sqlite3 -- "${LIBRARY:?}/database/Photos.sqlite" "DROP TABLE Z_30ASSETS"
+not ./photodump -L "${LIBRARY:?}" "${DEST:?}" 2>/dev/null
+
+echo >&2
+echo "All photodump tests passed." >&2

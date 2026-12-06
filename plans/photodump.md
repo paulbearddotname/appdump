@@ -2,7 +2,7 @@
 
 `photodump` clones the original photos and videos in an Apple Photos library into a folder per album.
 
-Read [appdump.md](appdump.md) first: it covers the interface, output, the `join` of the two streams, and the tests that all four tools share.
+Read [appdump.md](appdump.md) first: it covers the interface, output, the `join` of the two streams, and the tests that all the tools share.
 
 ## Usage
 
@@ -24,7 +24,7 @@ Options:
 
 Examples:
   Clone the system library into a folder, removing deleted photos
-    photodump -d ~/Photos
+    photodump -d ~/Dumps/Photos
 
 Limitations:
   DEST must be on the same APFS volume as LIBRARY
@@ -53,28 +53,32 @@ A clone takes no extra space, and is almost instant.
 
 - Clone `Photos.sqlite`, and its `-wal` and `-shm` files if present, into the temporary directory, and query the copy with `sqlite3 -readonly`.
   This sees a consistent snapshot even while Photos is open and writing, and never locks or changes the real database.
-- The database is Core Data's, and undocumented, so the schema is checked before it is used:
+- The database is Core Data's, and undocumented:
   - The album-to-asset join table's name changes between macOS versions (`Z_30ASSETS`, `Z_33ASSETS`).
     Find it from `sqlite_master` and `pragma_table_info`: the `Z_<n>ASSETS` table with a `Z_<n>ALBUMS` column.
-  - If an expected table or column is missing, stop with `LIBRARY has an unknown database layout`, rather than guess.
+  - The tables and columns used are assumed to be there: if one is missing, `sqlite3` fails, and `set -e` stops the run before it changes `DEST`.
 - Implementation step: confirm each table and column below against a macOS 27 library before writing the queries.
 
 Tables used:
 
 | Table | Columns | Use |
 | --- | --- | --- |
-| `ZASSET` | `Z_PK`, `ZUUID`, `ZDIRECTORY`, `ZFILENAME`, `ZKIND`, `ZKINDSUBTYPE`, `ZTRASHEDSTATE` | Each photo or video, and where its original is |
+| `ZASSET` | `Z_PK`, `ZUUID`, `ZDIRECTORY`, `ZFILENAME`, `ZKIND`, `ZKINDSUBTYPE`, `ZTRASHEDSTATE`, `ZHIDDEN` | Each photo or video, and where its original is |
 | `ZADDITIONALASSETATTRIBUTES` | `ZASSET`, `ZORIGINALFILENAME` | The file name it was imported with |
-| `ZGENERICALBUM` | `Z_PK`, `ZTITLE`, `ZKIND`, `ZPARENTFOLDER`, `ZTRASHEDSTATE` | Albums (`ZKIND` 2) and folders (4000), and the root folder (3999) |
+| `ZGENERICALBUM` | `Z_PK`, `ZTITLE`, `ZKIND`, `ZTRASHEDSTATE` | Albums the user made (`ZKIND` 2) |
 | `Z_<n>ASSETS` | `Z_<n>ALBUMS`, `Z_<m>ASSETS` | Which assets are in which albums |
 
-- One query, using a recursive CTE to build each album's folder path, prints one tab-separated record per file wanted in `DEST`:
+- One query joins the tables, and prints one tab-separated record per asset in each of its albums, as it goes:
 
 ```text
-SRC  PATH
+ALBUM  NAME  DIRECTORY  FILENAME  UUID  KINDSUBTYPE
 ```
 
-  `SRC` is relative to `LIBRARY`, and `PATH` to `DEST`.
+  The query leaves out trashed assets and albums, picks the albums the user made, adds hidden assets to "Hidden", and gives "No Album" to an asset in none of them.
+  It gives the parts of each file's path, but doesn't build the path: paths are built in the shell.
+  Nothing is held in memory but the row being printed, so a library of any size streams.
+- The query only turns tabs and line breaks into spaces, as they would split the records.
+  The rest of the shared cleaning rules need regular expressions, which SQLite doesn't have, so an `awk` stage cleans `ALBUM` and `NAME` a line at a time.
 
 ### Which files
 
@@ -93,43 +97,48 @@ For each asset that isn't in the trash, including hidden ones, only the original
 
 - Each file keeps its original name, `ZORIGINALFILENAME` (`IMG_1234.HEIC`), cleaned by the shared rules (`/` and `:` become `-`, and so on), but not cut short.
   If an asset has no original name, its `ZFILENAME` is used.
+- A photo whose name another photo in the library shares, ignoring case, has its `ZUUID` added to its name: `IMG_1234 1A2B3C4D-5E6F-4A7B-8C9D-0E1F2A3B4C5D.HEIC`.
+  Every photo with that name gets it, as the database doesn't say which is the original.
+  The query finds them with a window function, `count(*) OVER (PARTITION BY lower(name))`, over the assets that aren't in the trash, before they are joined to their albums.
+  This is for copies: duplicating a photo in Photos to edit the copy makes a second asset with the same original name, and an original the same size and age, so without the id the two would share one file, and the copy would never be cloned.
+  It also tells apart photos from two cameras that both named a photo `IMG_0001.HEIC`.
+  A photo is renamed when another with its name is added, or when the last other one is deleted; with `-d`, the old name is deleted.
 - A Live Photo's video takes the photo's name with `.mov`: `IMG_1234.mov` beside `IMG_1234.HEIC`, so the pair stay together.
-- If two or more assets in the library would give the same file name, each of them gets a stable suffix: the first 8 characters of its UUID, before the extension.
-
-  ```text
-  IMG_1234 1A2B3C4D.HEIC
-  IMG_1234 5E6F7A8B.HEIC
-  ```
-
-  - Clashes are found across the whole library, not just within one album, so a photo has the same name in every album it is in.
-  - Names are compared without regard to case, because APFS volumes usually ignore case: `IMG_1234.MOV` and `img_1234.mov` clash.
-  - All the names an asset gives are checked, so a Live Photo's `IMG_1234.mov` clashes with a separate video called `IMG_1234.MOV`.
-    If any of an asset's names clash, all of its files get the suffix, so that a Live Photo's photo and video keep matching names.
-  - The query finds clashes with a window function: `count(DISTINCT ZUUID) OVER (PARTITION BY lower(name))`.
-  - The UUID never changes, so the suffix is stable.
-    But a name gains a suffix when a second photo with that name is imported, and loses it when the other is deleted.
-    The file is cloned again under its new name, and, with `-d`, the old name is deleted.
+- Apart from that, names aren't changed to avoid clashes.
+  Names that differ, but are the same once cleaned, or once a Live Photo's video is named, can still clash: if two photos would have the same file in a folder, ignoring case, because APFS volumes usually ignore case, the one whose path sorts first keeps it, and `cp -n` refuses the others, which get a warning on stderr, on every run: `cats/IMG_1234.mov already exists, so it isn't cloned, as more than one photo or album has that name`.
+  This happens, for example, when a Live Photo's `IMG_1234.mov` and a separate video `IMG_1234.MOV` are in the same album.
+  Each wanted and existing record starts with a key, its path with ASCII letters in lower case (`awk`'s `tolower`, in the C locale), so that the join with `DEST` compares paths ignoring case.
+  macOS `join` has no option to ignore case, so the key does it.
+  The `-` changes name the file as it is in `DEST`, and the `+` changes as Photos names it.
+- One photo in two albums that share a folder, such as "Cats" and "cats", is wanted twice at one file.
+  It is cloned once, and the second is refused with the same warning, on the first run only, as after that both match the clone.
+  These albums shouldn't exist, so the warning is enough, and nothing removes the second record.
 
 ### Folders
 
 ```text
 DEST/
-    Albums/
-        Holidays/
-            Italy 2026/
-                IMG_1234 1A2B3C4D.HEIC
-                IMG_1240.HEIC
-                IMG_1240.mov
+    Italy 2026/
+        IMG_1234 1A2B3C4D-5E6F-4A7B-8C9D-0E1F2A3B4C5D.HEIC
+        IMG_1240.HEIC
+        IMG_1240.mov
+    Hidden/
+        IMG_1250.HEIC
     No Album/
         Screenshot 2026-12-05 at 09.15.00.png
 ```
 
-- `Albums/` mirrors the albums and the folders that hold them.
-  Album and folder names are cleaned by the shared rules.
+- Each album is a folder directly in `DEST`, whatever folder holds the album in Photos.
+  Folders in Photos aren't kept, so the paths stay short, and don't change when an album is moved between folders.
+  Album names are cleaned by the shared rules, and albums with the same name share a folder.
+  Two albums whose names differ only in case, such as "Cats" and "cats", share one folder on disk, as APFS volumes usually ignore case.
   Only albums the user made (`ZKIND` 2) count: not smart albums, Memories, People, the built-in media type albums, the Hidden album, or iCloud Shared Albums.
 - `No Album/` holds every asset that isn't in any of those albums.
-  It's beside `Albums/` rather than inside it, so it can't clash with an album called "No Album".
-- Hidden photos go in the albums they belong to, or in `No Album/`, like any other photo.
+  An album called "No Album" shares the folder with them.
+  The query gives only each file's album name, or "No Album"; the shell joins it to the file name to make the path.
+- Hidden photos are treated as being in an album called "Hidden", as well as in the albums they belong to (`ZHIDDEN` 1).
+  So a hidden photo in no other album is in `Hidden/`, not `No Album/`.
+  An album the user called "Hidden" shares the folder with them.
 - An asset in three albums is cloned three times, which takes no extra space.
 
 ## Finding the changes
@@ -138,33 +147,37 @@ DEST/
 
 ### The wanted stream, from the library
 
-1. The query prints `SRC  PATH` for each file wanted, sorted on `SRC`.
+1. The query prints each asset in each of its albums, and `awk` cleans the names.
+   A `while read` loop builds `SRC  ALBUM  NAME` for the original, and for a Live Photo's video, and `sort` sorts them on `SRC`, the same way as the library's files.
 2. `find` lists the files under the library's `originals`, with `stat -f '%N\t%z\t%m'`, as `SRC  SIZE  MTIME`, sorted on `SRC`.
    One `find` is far faster than a `stat` per wanted file, and a missing file simply has no record.
 3. `join -a 1 -e -` on `SRC` gives each wanted file its size and modification time.
    An original that isn't on the Mac, because the library uses "Optimise Mac Storage", gets `-` for both, and a warning on stderr (`IMG_1234.HEIC is not downloaded`).
-4. `awk` reorders the fields to `PATH  SIZE  MTIME  SRC`, and the stream is sorted on `PATH`.
+4. A `while read` loop joins the album and file name into `PATH`, reorders the fields to `PATH  SIZE  MTIME  SRC`, and the stream is sorted on `PATH`.
 
 ### The existing stream, from `DEST`
 
-`find` lists the files under `DEST/Albums` and `DEST/No Album`, skipping hidden ones, with `stat -f`, as `PATH  SIZE  MTIME`, sorted on `PATH`.
-Nothing outside those two folders is listed, so nothing outside them is ever deleted.
+`find` lists the files in `DEST`'s folders, skipping hidden ones, with `stat -f`, as `PATH  SIZE  MTIME`, sorted on `PATH`.
+Files directly in `DEST` aren't listed, because a photo is always in a folder, so they are never deleted.
 
 ### Comparing
 
 - The two streams are joined on `PATH`, and each record turned into a change, as the shared plan describes.
 - A file is unchanged only when its size and its modification time both match the library's file.
   `cp -p` keeps the modification time, and originals don't change, so each is cloned once.
+- A file that is already in `DEST` is never replaced, even when it differs: `cp -n` refuses, and the tool warns.
+  So if the photo whose file it is goes, and another photo with the same name, ignoring case, is left, the old file stays, and has to be deleted by hand.
 - An asset whose original isn't downloaded keeps its existing clones in `DEST`, even with `-d`.
 
 ## Applying the changes
 
-- `+`: create the parent directory with `mkdir -p`, delete any existing file at `PATH`, because clonefile can't replace one, then `cp -c -p` the source into place.
+- `+`: create the album's folder, from its own column, with `mkdir -p`, then `cp -c -p -n` the source into place.
+  If `cp` fails and the file exists, it is another photo's, so the tool warns and goes on; any other failure fails the run.
   There's no temporary file and `mv`: a clone is made in one step, so it is never left half written.
-- `-` (with `-d`): delete the file, then remove directories under `Albums/` and `No Album/` that the deletes left empty.
+- `-` (with `-d`): delete the file. Folders that are left empty, such as a deleted album's, are kept.
   This removes photos deleted from the library, and photos removed from an album.
-- Anything inside `Albums/` and `No Album/` that the library doesn't account for is deleted with `-d`, including files added by hand; the README says so.
-- The shared safety check applies: if the query returns no assets while `DEST` holds files, `-d` refuses.
+- Any file in a folder in `DEST` that the library doesn't account for is deleted with `-d`, including files added by hand; the README says so.
+- As in the shared plan, deletes happen only once every stage has succeeded, so a failed query deletes nothing; a library with no photos at all deletes every clone with `-d`.
 
 ## Limitations
 
@@ -174,6 +187,7 @@ These are the lines of the help's `Limitations:`, with more detail for the READM
 - Edited versions are left out; only originals are cloned.
 - Originals that are only in iCloud, because the library uses "Optimise Mac Storage", are skipped.
 - iCloud Shared Albums are left out.
+- When photos in a folder have the same name, ignoring case, only one is cloned, with a warning.
 
 Also, for the README only:
 
@@ -181,17 +195,18 @@ Also, for the README only:
 - Keywords, captions, faces and locations aren't exported: they stay in the files' own metadata where the camera wrote them, and in Photos.
 - RAW+JPEG pairs: only the original that Photos lists in `ZFILENAME` is cloned.
   Implementation step: check where the second file of a pair is recorded, and clone both if it's simple.
-- The database layout is private to Apple, and may change in a macOS update; the layout check makes that an error rather than a wrong copy.
+- The database layout is private to Apple, and may change in a macOS update; a missing table or column makes `sqlite3` fail, which stops the run rather than making a wrong copy.
 
 ## Tests
 
 Following the shared plan, against a fixture library built by `test`:
 
-- Two albums in a folder, one album at the top level, an asset in two albums, and an asset in none.
-- A Live Photo, an edited photo (cloned as the original only), a video, a trashed photo, a hidden photo, and an asset whose original is missing.
-- Two assets called `IMG_0001.HEIC`, and one called `img_0001.heic`: all three get suffixes.
-- A Live Photo `IMG_0002.HEIC` and a video `IMG_0002.MOV`: both assets get suffixes, and the Live Photo's two files keep the same suffix.
+- An album in a folder, which is cloned directly in `DEST`, an album called "No Album", one album at the top level, two albums whose names differ only in case, an asset in two albums, and an asset in none.
+- A Live Photo, an edited photo (cloned as the original only), a video, a trashed photo, a hidden photo in an album (also in `Hidden/`), a hidden photo in none (only in `Hidden/`), and an asset whose original is missing.
+- A Live Photo `IMG_0002.HEIC` and a video `IMG_0002.MOV` in the same album: only the Live Photo's `IMG_0002.mov` is cloned, and the video is warned about on every run.
+- A photo in two albums whose names differ only in case: it is cloned once, with a warning on the first run.
+- An edited copy of a photo, in the same album, and another photo with the same name in a different case: each is cloned with its id in its name.
 - An asset with no original name.
-- Deleting one of two clashing assets: the other's suffix goes, it is cloned under its plain name, and with `-d` the suffixed name is deleted.
+- Deleting the video: the Live Photo's video is left as it is, and no longer warned about.
 - A `-L` that isn't a library; a `DEST` inside the library.
 - An asset removed from an album: kept without `-d`, deleted with it, and still in its other album.

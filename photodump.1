@@ -16,20 +16,26 @@ library into a folder per album.
 .PP
 It reads the library's own database, and clones each original with
 \fBcp \-c \-p\fR, so the copies take no extra space.
-Albums go under \fIDEST\fR\fB/Albums\fR, inside the folders that hold them in
+Each album is a folder directly in \fIDEST\fR, whatever folder holds it in
 Photos, and photos in no album go in \fIDEST\fR\fB/No Album\fR.
-Hidden photos are included.
+Albums with the same name share a folder, and an album called
+\fBNo Album\fR shares it with the photos in no album.
+Hidden photos also go in \fIDEST\fR\fB/Hidden\fR, as if Hidden were
+an album, so a hidden photo in no other album isn't in
+\fBNo Album\fR.
 A Live Photo's video sits beside its photo, with the same name and
 \fB.mov\fR.
+A photo whose name another photo in the library shares, ignoring case,
+has its id added to its name, so that a copy made to edit it, or a
+photo from another camera, doesn't share its file.
 .PP
 Each file keeps its original name.
-When two photos in the library have the same name, ignoring case, each gets
-the first 8 characters of its id: \fBIMG_1234 1A2B3C4D.HEIC\fR.
+When two photos in a folder have the same name, ignoring case, only one is
+cloned, with a warning.
 .PP
 Each change is printed on stdout: \fB+\fR and the path for a file cloned,
 \fB\-\fR and the path for a file deleted.
-A file is cloned again when its size or modification time differs from the
-original's.
+A file that is already in \fIDEST\fR is never replaced.
 .SH OPTIONS
 .TP
 .B \-h
@@ -40,7 +46,8 @@ Dry run: print the changes without making them.
 .TP
 .B \-d
 Delete files in \fIDEST\fR for photos that are no longer in the library.
-Only files under \fBAlbums\fR and \fBNo Album\fR are deleted.
+Any file in a folder in \fIDEST\fR that the library doesn't account for is
+deleted, but files directly in \fIDEST\fR are kept.
 .TP
 .BI \-L " LIBRARY"
 Photos library (default: \fB~/Pictures/Photos Library.photoslibrary\fR).
@@ -53,16 +60,19 @@ Clone the library into a folder, removing deleted photos:
 .PP
 .RS
 .nf
-photodump \-d ~/Photos
+photodump \-d ~/Dumps/Photos
 .fi
 .RE
 .SH FILES
 .TP
-.I DEST\fB/Albums\fR
-The albums, inside the folders that hold them.
+.I DEST\fB/\fIALBUM\fR
+A folder for each album.
+.TP
+.I DEST\fB/Hidden\fR
+Hidden photos.
 .TP
 .I DEST\fB/No Album\fR
-Photos that aren't in any album.
+Photos that aren't in any album, and aren't hidden.
 .SH BUGS
 \fIDEST\fR must be on the same APFS volume as \fILIBRARY\fR.
 .PP
@@ -72,6 +82,11 @@ Originals that are only in iCloud are skipped, with a warning.
 Their existing clones are kept, even with \fB\-d\fR.
 .PP
 iCloud Shared Albums are left out.
+.PP
+When photos in a folder have the same name, ignoring case, only one is
+cloned, and the others are warned about on every run.
+If the photo whose file it is goes, the file stays, and has to be deleted by
+hand.
 .PP
 The terminal needs Full Disk Access to read the library.
 .SH AUTHOR

@@ -1,9 +1,9 @@
 # Changelog
 
-All notable changes to photodump, eventdump, reminderdump and notedump are listed here, newest first.
+All notable changes to photodump, eventdump, reminderdump, notedump and contactdump are listed here, newest first.
 
 ## Unreleased
 
 ### Added
 
-- First release of `photodump`, `eventdump`, `reminderdump` and `notedump`.
+- First release of `photodump`, `eventdump`, `reminderdump`, `notedump` and `contactdump`.

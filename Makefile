@@ -1,4 +1,4 @@
-TOOLS = photodump eventdump reminderdump notedump
+TOOLS = photodump eventdump reminderdump notedump contactdump
 
 PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin

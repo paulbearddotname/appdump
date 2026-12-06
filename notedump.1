@@ -15,8 +15,9 @@ per account and folder.
 Each file holds the note's HTML exactly as Notes gives it, and is named after
 the date the note was created and its title:
 \fB2026\-12\-05 090412 Shopping list.html\fR.
-When two notes in a folder would get the same name, each gets a short hash of
-its id.
+When two notes in a folder have the same creation time and title, ignoring
+case, each gets a short hash of its id.
+Folders with the same name, ignoring case, share a folder.
 The Recently Deleted folder is left out.
 .PP
 Each change is printed on stdout: \fB+\fR and the path for a file written,
@@ -44,7 +45,7 @@ Back up every note, removing deleted notes:
 .PP
 .RS
 .nf
-notedump \-d ~/Backups/Notes
+notedump \-d ~/Dumps/Notes
 .fi
 .RE
 .SH BUGS

@@ -2,7 +2,7 @@
 
 `eventdump` writes an iCalendar (`.ics`) file for each event in Apple Calendar, in a folder per calendar.
 
-Read [appdump.md](appdump.md) first: it covers the interface, output, naming, the `join` of the two streams, and the tests that all four tools share.
+Read [appdump.md](appdump.md) first: it covers the interface, output, naming, the `join` of the two streams, and the tests that all the tools share.
 
 ## Usage
 
@@ -24,10 +24,11 @@ Options:
 
 Examples:
   Back up every calendar, removing deleted events
-    eventdump -d ~/Backups/Calendar
+    eventdump -d ~/Dumps/Calendars
 
 Limitations:
   subscribed calendars, and other calendars that can't be changed, are left out
+  the Scheduled Reminders calendar is left out, by its English name, as reminderdump writes its reminders
   repeating events are written in the Mac's time zone
   changes to one occurrence of a repeating event are lost
   attachments and travel time are left out
@@ -40,19 +41,19 @@ Every calendar that isn't a subscription is exported; there is no option to choo
 ```text
 DEST/
     Home/
-        2026-12-05 093000 Dentist.ics
-        2026-12-25 Christmas Day.ics
+        2026-12-05 093000 Dentist 3f9a0c12.ics
+        2026-12-25 Christmas Day 9b01e7d4.ics
     Work/
-        2026-12-08 140000 Team meeting.ics
+        2026-12-08 140000 Team meeting 1c2d3e4f.ics
 ```
 
 - One folder per calendar, named after it by the shared cleaning rules.
-  Calendar's scripting interface doesn't say which account a calendar belongs to, so two calendars called `Calendar` (iCloud and Exchange, say) are told apart by the hash of each one's id: `Calendar 1a2b3c4d`.
-- One file per event, named `<start> <title>.ics`.
+  Two calendars with the same name, ignoring case (`Calendar` in iCloud and in Exchange, say), share a folder; every file in it has its own id.
+- One file per event, named `<start> <title> <id>.ics`.
   - The start is the event's local start date and time, `YYYY-mm-dd HHMMSS`, or just its date, `YYYY-mm-dd`, for an all-day event.
     For a repeating event, it is the first occurrence.
   - The title is the event's summary.
-  - If two events in a calendar would get the same name, each gets the hash of its `uid`, as the shared plan describes.
+  - The id is the hash of the event's `uid`, as the shared plan describes, on every file, as titles and times repeat.
     A repeating event is one item with one `uid`, so it is one file.
 - The existing stream lists only `*.ics` files, anywhere under `DEST`, so with `-d`, `eventdump` deletes nothing else.
   A calendar that is unsubscribed, or deleted, has its files deleted with `-d`.
@@ -67,12 +68,20 @@ This includes the built-in Birthdays, Holidays and Siri Suggestions calendars.
 - Calendar's scripting dictionary on macOS 27 has no property for a calendar's type or subscription URL, and its database needs Full Disk Access, which `eventdump` shouldn't need.
   So `eventdump` leaves out calendars that aren't `writable`, and the help's limitations say that calendars that can't be changed, such as ones shared with you read-only, are left out too.
 
+## Scheduled Reminders
+
+Calendar shows reminders with a due date in a calendar called Scheduled Reminders, which `reminderdump` already writes, with more detail.
+Through scripting it looks like any other calendar: it is `writable`, its `description` is empty, and its events have plain UUIDs and no `url`.
+So `eventdump` leaves it out by its name.
+On a Mac in another language the calendar has a translated name, and is written; the help's limitations say so.
+
 ## Reading Calendar
 
 The JXA program, run with `osascript -l JavaScript -`:
 
-1. For each calendar that isn't subscribed, get `name` and `calendarIdentifier`, and print one JSON line for it, so that an empty calendar still counts.
-2. For each calendar, fetch each property for all its events at once (`cal.events.uid()`, `cal.events.summary()`, and so on), then print one JSON line per event:
+1. Get every calendar's `name` and `writable`, and leave out the calendars that aren't `writable`.
+   Calendar on macOS 27 has no `calendarIdentifier`, so calendars are known only by name, which is all the folder needs.
+2. For each calendar, fetch each property for all its events at once (`cal.events.uid()`, `cal.events.summary()`, and so on), then print one JSON line per event, with its calendar's name:
 
 | Property | iCalendar |
 | --- | --- |
@@ -99,7 +108,7 @@ The JXA program, run with `osascript -l JavaScript -`:
 ## Building the file
 
 `jq` builds each file's text from its JSON line, with the shared iCalendar helpers, in memory.
-It builds every event's text once to give the wanted stream its size, then, after the join, again for only the events that changed, which are written straight into `DEST`, as the shared plan describes.
+It builds each event's text once, and the wanted record carries it, with its size, through the join; only the events that changed are written, straight into `DEST`, as the shared plan describes.
 Nothing is written for an unchanged event.
 
 ```text
@@ -135,6 +144,7 @@ END:VCALENDAR
 These expand on the help's `Limitations:`, for the README:
 
 - Subscribed calendars are left out (see above).
+- The Scheduled Reminders calendar is left out by its English name (see above).
 - Calendar's scripting interface doesn't give an event's time zone.
   One-off events are exact; repeating events are written in the Mac's local time, so they are right as long as they are read in the same time zone.
 - A changed occurrence of a repeating event (one meeting moved to Friday) isn't visible through scripting: the file holds the series, and the change is lost.

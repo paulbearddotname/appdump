@@ -1,12 +1,13 @@
 # Plan: appdump repository
 
-This plan covers what the four tools share: the repository, the command-line interface, how changes are found, written and pruned, and how the tools are tested.
+This plan covers what the five tools share: the repository, the command-line interface, how changes are found, written and pruned, and how the tools are tested.
 Each tool has its own plan:
 
 - [photodump](photodump.md) clones the photos and videos in Apple Photos into folders by album.
 - [eventdump](eventdump.md) writes an `.ics` file for each event in Apple Calendar.
 - [reminderdump](reminderdump.md) writes an `.ics` file for each incomplete reminder in Apple Reminders.
 - [notedump](notedump.md) writes an HTML file for each note in Apple Notes.
+- [contactdump](contactdump.md) writes a `.vcf` file for each contact in Apple Contacts.
 
 ## Target
 
@@ -21,7 +22,7 @@ Because the tools are macOS-only, the plans depart from the Bash Style Guide in 
 - No portability probes.
   The tools call `cp -c -p` (clonefile) and BSD `stat -f` directly, instead of defining wrapper functions, and assume that clonefile is supported.
 - No container re-run in `test`.
-  A Debian container has no Photos, Calendar, Reminders, Notes or `osascript`, so the re-run would test nothing useful.
+  A Debian container has no Photos, Calendar, Reminders, Notes, Contacts or `osascript`, so the re-run would test nothing useful.
 - The tools read app data through embedded JavaScript for Automation (JXA) programs, passed to `osascript -l JavaScript` on stdin, or with `-e` when stdin is needed for something else.
   The guide doesn't cover this; the plans treat a JXA program like the guide's embedded perl: a quoted here-document, with values passed as arguments, never spliced into the program text.
 
@@ -31,22 +32,23 @@ Following the Repository Style Guide, for a repository with several tools:
 
 | File | Notes |
 | --- | --- |
-| `photodump`, `eventdump`, `reminderdump`, `notedump` | The tools |
-| `photodump.1`, `eventdump.1`, `reminderdump.1`, `notedump.1` | Their man pages |
+| `photodump`, `eventdump`, `reminderdump`, `notedump`, `contactdump` | The tools |
+| `photodump.1`, `eventdump.1`, `reminderdump.1`, `notedump.1`, `contactdump.1` | Their man pages |
 | `README.md` | Title `# App Dump`, one section per tool under `## Help` |
-| `CHANGELOG.md` | One changelog for all four tools, which share a version |
+| `CHANGELOG.md` | One changelog for all five tools, which share a version |
 | `SECURITY.md` | Generic, as the SECURITY Style Guide gives it |
 | `LICENSE` | BSD 2-Clause, `Copyright (c) 2026 Paul Beard. All rights reserved.` |
-| `Makefile` | `TOOLS = photodump eventdump reminderdump notedump` |
+| `Makefile` | `TOOLS = photodump eventdump reminderdump notedump contactdump` |
 | `lint` | As in the Bash Style Guide |
-| `test` | Runs `./lint`, then the tests on this machine |
+| `test` | Runs `./lint`, then every `<tool>test` script (`*?test`) |
+| `photodumptest`, `eventdumptest`, `reminderdumptest`, `notedumptest`, `contactdumptest` | Each tool's tests, which can also be run on their own |
 | `.editorconfig`, `.gitattributes` | Exactly as in the Repository Style Guide |
 
-- All four tools start at version 1.0.0 and are released together.
+- All five tools start at version 1.0.0 and are released together.
 - Each tool is a single self-contained script.
   The small parts they share (name cleaning, the `join` of the two streams, applying the changes) are copied into each script rather than sourced, so that each installs as one file.
   Keep the copies identical, and change them together.
-- The `README.md`'s `## Requirements` lists Full Disk Access for `photodump`, and the Automation permission for the other three (see Permissions below).
+- The `README.md`'s `## Requirements` lists Full Disk Access for `photodump`, and the Automation permission for the other four (see Permissions below).
 - The `README.md`'s `## Limitations` and each man page's `BUGS` section use the same wording as the `Limitations:` in each tool's help.
 
 ## Command-line interface
@@ -64,7 +66,7 @@ Options:
 
 Examples:
   Back up every calendar, removing deleted events
-    eventdump -d ~/Backups/Calendar
+    eventdump -d ~/Dumps/Calendars
 
 Limitations:
   subscribed calendars are left out
@@ -92,114 +94,137 @@ Limitations:
 
 ## File names
 
-Each item's file is named from a date and its title, with a short id added only when the name would clash:
+Each item's file is named from a date and its title.
+An `.ics` file always ends with a short id; a note, a photo and a folder get one only when another has the same name:
 
 ```text
-2026-12-05 093000 Dentist.ics
-2026-12-25 Christmas Day.ics
-2026-12-08 140000 Team meeting 3f9a0c12.ics
-2026-12-08 140000 Team meeting 9b01e7d4.ics
+2026-12-05 093000 Dentist 3f9a0c12.ics
+2026-12-25 Christmas Day 9b01e7d4.ics
+2026-12-08 140000 Team meeting.html
 ```
 
 - The date is `YYYY-mm-dd HHMMSS` (`%Y-%m-%d %H%M%S`) when the item has a time, and `YYYY-mm-dd` (`%Y-%m-%d`) when it only has a day, such as an all-day event.
   It is in local time, so that files sort in date order.
   Each tool's plan says which date it uses.
-  An item with no date, such as a reminder with no due date, has no date in its name: `Buy stamps.ics`.
-- `photodump` keeps each photo's original file name instead of a date and title, but follows the same rule for clashes (see its plan).
+  An item with no date, such as a reminder with no due date, has no date in its name: `Buy stamps 1c2d3e4f.ics`.
+- `photodump` keeps each photo's original file name instead of a date and title (see its plan).
 - The title is cleaned so that it is a safe file name:
   - Replace `/` and `:` with `-`, and tabs, newlines and other control characters with a space.
   - Collapse runs of spaces, and trim spaces and leading `.` from both ends, so that no file is hidden.
   - Cut it to 50 characters, so that even a name of four-byte characters stays under the 255-byte limit.
   - Use `Untitled` when nothing is left.
+- `jq` (or SQL, for `photodump`) gives only the cleaned parts of a path: folder names, the date, the title, the ids, and whether a name is shared.
+  The one exception is `notedump`'s folder path, which `jq` joins, as a note can be any number of folders deep.
+  The shell joins them into the path.
 
-### Clashes
+### Ids and shared names
 
-- When two or more items would get the same path, each of them gets a stable suffix before the extension: the first 8 hex digits of a 32-bit FNV-1a hash of the app's own id for the item, worked out in the JXA program.
-  A hash, rather than the id itself, because app ids can be long and contain `/`, `@` or `:` (`x-coredata://.../ICNote/p123`, `abc@google.com`).
-  `photodump` uses the first 8 characters of the photo's UUID instead, which is already random.
-- Paths are compared without regard to case, because APFS volumes usually ignore case: `Dentist.ics` and `dentist.ics` clash.
-- Clashes can only be found once every item has been read, so `jq` reads all the JSON lines at once (`--slurp`), groups them by lowercased path, and adds the suffix to every item in a group of more than one.
-  The JSON lines hold no note bodies (see Reading the apps), so this stays small.
-- The app's id never changes, so the suffix is stable.
-  But a name gains its suffix when a second item with the same name appears, and loses it when the other goes.
+- The id is the first 8 hex digits of a 32-bit FNV-1a hash of the app's own id for the item, worked out in the JXA program.
+  A hash, rather than the id itself, because app ids can be long and contain `/`, `@` or `:` (`x-coredata://.../ICNote/p123`, `abc@google.com`, or an Exchange id of over 100 characters).
+  `photodump` uses the photo's UUID, which is short and safe.
+  The app's id never changes, so the suffix is stable.
+- `eventdump` and `reminderdump` always add the item's id: titles and times repeat, such as a weekly meeting, and the id keeps every file apart without having to find the clashes first.
+- `contactdump` never adds an id: a contact's file is named after the contact alone, and contacts with the same name are warned about, as `photodump`'s are.
+- `notedump` adds a note's id when another note in its folder has the same creation time and title.
+  The JXA program finds these, a folder at a time, and marks each note as shared or not, so that no stage has to hold every note to find clashes.
+  Names are compared ignoring case, because APFS volumes usually ignore case: `Dentist` and `dentist` clash.
+  The comparison is on the app's names, before cleaning, so two names that are only the same once cleaned ("A/B" and "A-B") aren't seen as shared, and end up as one file; that is rare enough not to handle.
+- Folders never get an id.
+  Calendars, lists, albums or Notes folders with the same name, ignoring case (two calendars called `Calendar`, in iCloud and Exchange, say), share one folder.
+  For `eventdump` and `reminderdump`, every file in it still has its own id.
+  For `notedump`, two notes in same-named folders, with the same creation time and title, would share a file, as their notes are compared only within their own folder in Notes; that is rare enough not to handle.
+- A name gains its id when a second item with the same name appears, and loses it when the other goes.
   The file is then written under its new name, and, with `-d`, the old name is deleted.
-- If two items in a group still have the same path after the suffix (the same id, or no id), the later ones, in the order the app lists them, get ` 2`, ` 3` before the extension, and a warning.
-- Folder names (calendars, lists, note folders, albums) are cleaned the same way, without the date or the cut, and follow the same rule: if two folders at the same level clean to the same name, each gets the hash of its own id: `Calendar 1a2b3c4d`.
 
 ## Finding the changes
 
-Every tool finds its changes the same way: by joining two tab-separated streams on the relative path, with `join`.
-Nothing is written anywhere until the changes are known, and then only the files that changed are written, straight into `DEST`.
+Every tool finds its changes the same way: by joining two tab-separated streams on the relative path, ignoring case, with `join`.
+The stages are one pipeline, streamed from the app to the writes, with no stage's output held in a shell variable, so the tools aren't limited by how much bash can hold.
 There is no staging directory: writing every item to disk on every run, only to find that most are unchanged, would be a lot of needless writes.
 
 1. The wanted stream: one record per file that should be in `DEST`, made from the app, without writing anything.
 
    ```text
-   PATH  SIZE  MTIME  SRC
+   KEY  PATH  SIZE  MTIME  SRC
    ```
+
+   - `KEY` is the path with its ASCII letters in lower case, from `awk`'s `tolower` in the C locale.
+     APFS volumes usually ignore case, but `join` doesn't have an option to, so the streams are joined on the key.
+     Without it, an item whose name changes only in case (`Foo` to `foo`) would be written over its old file, which `-d` would then delete as no longer wanted.
 
    - `MTIME` is the item's modification time, in seconds since the epoch: for `photodump`, the library file's; for the others, the item's modification date in the app.
      Every file a tool writes is given this time with `touch -d` (in UTC, so that the hour repeated when clocks go back is never ambiguous) (or keeps it, with `cp -p`), so an unchanged item matches its file on every run.
    - `SIZE` is the size in bytes of the file the tool would write, when it is known without writing it:
      - `photodump`: the library file's size, from `stat -f`.
      - `eventdump` and `reminderdump`: `jq` builds each `.ics` text in memory anyway, so it gives its size in UTF-8 bytes with `utf8bytelength`, without writing it.
+     - `contactdump`: the same, for the vCard text Contacts gives.
      - `notedump`: unknown, `-`, because finding it would mean fetching every note's body from Notes, which is the slow part (see its plan).
-   - `SRC` says where the content comes from: the library file, for `photodump`; the item's position in the app's records, for the others.
-   - An item that is in the app but can't be exported this run (a photo still in iCloud, a locked note) gets a record with `-` for its size and its time.
-2. The existing stream: one record per file of the tool's own kind already in `DEST`, made with `find` and `stat -f`, skipping hidden files and directories, apart from the tool's own leftover temporary files (see Writing files).
+   - `SRC` says where the content comes from: the library file, for `photodump`; the `.ics` or vCard text itself, as a JSON string on one line, for `eventdump`, `reminderdump` and `contactdump`; the note's id, for `notedump`.
+   - An item that is in the app but can't be exported this run (a photo still in iCloud) gets a record with `-` for its size and its time.
+2. The existing stream: one record per file of the tool's own kind already in `DEST`, made with `find` and `stat -f`, skipping hidden files and directories, and including the tool's own leftover temporary files (see Writing files).
 
    ```text
-   PATH  SIZE  MTIME
+   KEY  PATH  SIZE  MTIME
    ```
 
-3. Both are sorted with `LC_ALL=C sort -t $'\t' -k "${PATH_C:?},${PATH_C:?}"`, and joined with `LC_ALL=C join -t $'\t' -a 1 -a 2 -e -`, using the guide's `4<&0` pattern to give `join` both streams as pipes, with the wanted stream as file 1 (`/dev/fd/4`) and the existing stream as file 2.
-   Each `*-files` function sorts its own output.
-   Both `-a` options are given, so `join` reads both streams to the end, and no drain is needed:
-
-   ```bash
-   wanted-files |
-
-   {
-       existing-files |
-
-       LC_ALL=C join -t $'\t' -a 1 -a 2 -e - -o "0,1.${SIZE_C:?},1.${MTIME_C:?},1.${SRC_C:?},2.${SIZE_C:?},2.${MTIME_C:?}" /dev/fd/4 -
-   } 4<&0 |
-
-   awk -F '\t' -v 'OFS=\t' -v "DELETE=${DELETE:?}" '...' |
-
-   apply-changes
-   ```
-
-4. `awk` turns each joined record into a change:
+3. Both are sorted with `LC_ALL=C sort -t $'\t' -k "${KEY_C:?},${KEY_C:?}"`, and joined with `LC_ALL=C join -t $'\t' -a 1 -a 2 -e -`, using the guide's `4<&0` pattern to give `join` both streams as pipes, with the wanted stream as file 1 (`/dev/fd/4`) and the existing stream as file 2.
+   Both `-a` options are given, so `join` reads both streams to the end, and no drain is needed.
+   `sort` reads all its input before it prints anything, so `find` has listed `DEST` before the first write.
+4. A `while read` loop turns each joined record into a change:
    - Wanted, but not in `DEST`: `+`.
    - Wanted and in `DEST`, but the modification time differs, or the size is known and differs: `+`.
      A file is only taken to be unchanged when its time matches and, when the size is known, its size matches too.
      When the size isn't known, the modification time alone decides.
    - Wanted and in `DEST`, and matching: nothing.
    - In `DEST`, but not wanted: `-`, with `-d`; nothing without it.
+     A `+` names the file as the app names it, and a `-` as it is in `DEST`.
    - Wanted but not exportable (`-` time): nothing, so its existing file is kept, even with `-d`; if there is no existing file either, nothing is written, and the tool has already warned.
-5. `apply-changes` reads the changes with `IFS=$'\t' read -r`, prints each one to stdout, and, unless `-n`, makes it.
-   Each tool's plan says how it writes a `+`: only those items' content is produced, and each is written once, into `DEST`.
-   With `-d`, it then removes directories that the deletes left empty, but never `DEST` itself.
+5. The `+` changes go on down the pipeline, to the stage that writes them, which prints each one, and unless `-n`, writes it.
+   Each tool's plan says how it writes a `+`.
+6. The `-` changes go to fd 3, which is a file in a temporary directory, made with `mktemp -d` and removed by `_trap` on `EXIT`.
+   Only once the whole pipeline has succeeded does the tool read that file, print each `-` change, and unless `-n`, delete the files, and then the directories that left empty, but never `DEST` itself.
 
-- Column indexes are named constants (`PATH_C`, `SIZE_C`, `MTIME_C`, `SRC_C`), as the guide requires.
+```bash
+read-calendar |
+
+jq -r "${EVENTS_JQ:?}" |
+
+event-files |
+
+add-key |
+
+LC_ALL=C sort -t $'\t' -k "${KEY_C:?},${KEY_C:?}" |
+
+find-changes ics 3>"${T:?}/deletes" |
+
+change-contents |
+
+write-files
+
+delete-files <"${T:?}/deletes"
+```
+
+- Deleting last is what makes streaming safe.
+  If the app stops answering part way through, the wanted stream is incomplete, and the items it is missing would look deleted.
+  But the failure fails the pipeline, so `set -e` and `pipefail` stop the tool before it deletes anything.
+  The files it has already written are correct, as far as they go.
+- A run that reads no items at all, and fails no stage, deletes every file of its kind with `-d`.
+  There is no check for this: a permission failure makes `osascript` fail, which stops the run.
+- Column indexes are named constants (`KEY_C`, `PATH_C`, `SIZE_C`, `MTIME_C`, `SRC_C`), as the guide requires.
 - Only files of the tool's own kind are listed in the existing stream (`*.ics`, `*.html`, or the files under `photodump`'s two folders), so `-d` never deletes anything else.
 - The tools write names without tabs or newlines, so the streams can't be split wrongly by their own files.
   A hand-added file in `DEST` whose name contains a newline could be misread; the README lists that as a limitation.
-- If the app returns no items at all, but the existing stream isn't empty, `-d` refuses to delete anything, and the tool exits 1 with `no events read, not deleting`.
-  This guards against a permission failure that looks like an empty calendar.
-- If reading the app fails, the tool stops before the join, and `DEST` is untouched.
 
 ## Writing files
 
-- When a tool writes a file, rather than cloning one with `cp -c -p`, it writes to a temporary file in the same directory, named `.<final name>.tmp` (`.2026-12-05 093000 Dentist.ics.tmp`), sets its time with `touch -d` (in UTC, so that the hour repeated when clocks go back is never ambiguous), then moves it into place with `mv -f`, so that an interrupted run never leaves half a file.
+- When a tool writes a file, rather than cloning one with `cp -c -p`, it writes to a temporary file in the same directory, named `<final name>.tmp` (`2026-12-05 093000 Dentist.ics.tmp`), sets its time with `touch -d` (in UTC, so that the hour repeated when clocks go back is never ambiguous), then moves it into place with `mv -f`, so that an interrupted run never leaves half a file.
   That is one write per changed file; the `mv` only renames it.
   The temporary file is in the same directory, so the `mv` is a rename on the same volume, and replaces the old file in one step.
   A temporary file can be left behind by an interrupted run.
-  With `-d`, the tool deletes these leftovers: the existing stream lists the tool's own temporary files (`.*.ics.tmp`, `.*.html.tmp`), which are never wanted, so each becomes a `-` change, printed, and shown by a dry run, like any other delete.
+  With `-d`, the tool deletes these leftovers: the existing stream lists the tool's own temporary files (`*.ics.tmp`, `*.html.tmp`, `*.vcf.tmp`), which are never wanted, so each becomes a `-` change, printed, and shown by a dry run, like any other delete.
   They are deleted with `rm -f`, because a leftover may already have been replaced and renamed by this run's write of the same file.
   Without `-d`, a leftover stays until the next time that file is written, which overwrites it.
-- This applies to `eventdump`, `reminderdump` and `notedump`; `photodump` only clones, as its plan describes.
+- This applies to `eventdump`, `reminderdump`, `notedump` and `contactdump`; `photodump` only clones, as its plan describes.
 - Output is deterministic: the same app data gives byte-identical files.
   For example, `DTSTAMP` in an `.ics` file is the item's modification date, not the time of the run.
 - Because changes are found by size and time, a new version of a tool whose output differs only in content, not size, doesn't rewrite unchanged items.
@@ -207,16 +232,14 @@ There is no staging directory: writing every item to disk on every run, only to 
 
 ## Reading the apps
 
-- `eventdump`, `reminderdump` and `notedump` read through `osascript -l JavaScript`.
+- `eventdump`, `reminderdump`, `notedump` and `contactdump` read through `osascript -l JavaScript`.
   JXA, rather than AppleScript, because it can print JSON, and fetch a property for every item in a list in one Apple Event (`calendar.events.summary()`), which is far faster than one event per item.
 - The JXA program writes one JSON object per item to stdout as it goes, through `$.NSFileHandle.fileHandleWithStandardOutput`, rather than returning one large string at the end.
-- The tool keeps the JSON lines in a shell variable, not a file, and pipes them to `jq` with `echo`, not a here-string, because bash 3.2 writes here-strings to a temporary file.
-  `jq` reads them twice:
-  1. To make the wanted stream (path, size, time, position), after finding clashes.
-  2. For `eventdump` and `reminderdump`, after the join, to build the `.ics` text of only the items that changed, given their positions with `--argjson`.
-     It prints three NUL-terminated fields per item (path, UTC time for `touch -d`, content), which a `while IFS= read -r -d ''` loop writes into `DEST`.
-     The content is printed without its last line ending, because `echo` adds it.
-     The `.ics` text is built by the same `jq` function in both passes, so the size in the wanted stream is the size of what is written.
+- The JSON lines go straight into `jq`, which reads one at a time, without `--slurp`, and prints the cleaned parts of each wanted record.
+  A shell loop joins them into the record's path.
+- For `eventdump`, `reminderdump` and `contactdump`, each wanted record carries its `.ics` or vCard text as a JSON string, so the text is built once.
+  After the join, a second `jq` turns each `+` change into three NUL-terminated fields (path, UTC time for `touch -d`, content), which a `while IFS= read -r -d ''` loop writes into `DEST`.
+  The content is written with `printf '%s'`, which adds nothing to it.
 - Dates leave the JXA program in two forms: seconds since the epoch, for times, and the local date (and time) already formatted for the file name.
 
 ### Alternatives considered
@@ -242,18 +265,19 @@ There is no staging directory: writing every item to disk on every run, only to 
 
 - `photodump` needs Full Disk Access for the terminal app (or whatever runs it), because the Photos library is protected.
   Without it, the copy of the database fails with `Operation not permitted`; the tool reports `LIBRARY can't be read, give the terminal Full Disk Access` and exits 1.
-- The others need the Automation permission to control Calendar, Reminders or Notes.
+- The others need the Automation permission to control Calendar, Reminders, Notes or Contacts.
   macOS asks on the first run.
   If it is refused, `osascript` fails with error -1743, which the tool reports as `Calendar access refused, allow it in System Settings > Privacy & Security > Automation` before exiting 1.
 - Each of those apps is launched if it isn't running, and left running.
 
 ## Tests
 
-`test` follows the Bash Style Guide's test script, without the container re-run:
+`test` runs `./lint`, then each tool's own tests, in a script named `<tool>test`, as the Repository Style Guide names a tool's own tests.
+Each of those follows the Bash Style Guide's test script, without the lint and the container re-run:
 
 - `set -e`, a `not ()` helper, a temporary directory removed by a trap, and `|| exit` after every `[[ ]]`.
 - `photodump` is tested against a fixture library that the test builds: a `.photoslibrary` directory holding a `Photos.sqlite` made with `sqlite3`, with only the tables and columns the tool reads, and small files in `originals/` and `resources/renders/`.
-- `eventdump`, `reminderdump` and `notedump` are tested with a stub `osascript`, first on `PATH`, that prints fixture JSON lines (and, for `notedump`, writes fixture bodies).
+- `eventdump`, `reminderdump`, `notedump` and `contactdump` are tested with a stub `osascript`, first on `PATH`, that prints fixture JSON lines (and, for `notedump`, writes fixture bodies).
   This tests everything except the JXA programs.
 - Each tool is tested for:
   - A missing or empty `DEST`, and too many arguments.
@@ -266,8 +290,8 @@ There is no staging directory: writing every item to disk on every run, only to 
   - A file in `DEST` with the right size but a different time, and one with the right time but a different size: both are rewritten.
     For `notedump`, whose sizes aren't known, a file with the right time but a different size is left alone.
   - A removed item, which is kept without `-d` and deleted with it; and a foreign file in `DEST`, which is never deleted.
-  - `-d` with no items read, which refuses.
-  - A leftover `.<name>.tmp` file: kept without `-d`, and deleted with it; and a leftover beside a file that this run rewrites, which doesn't make the run fail.
+  - The app failing part way through with `-d`, which deletes nothing; and `-d` with no items read, which deletes every file of the tool's kind, and nothing else.
+  - A leftover `<name>.tmp` file: kept without `-d`, and deleted with it; and a leftover beside a file that this run rewrites, which doesn't make the run fail.
 - A separate `appdumptest`, run by hand, runs each tool against the real apps into a temporary directory, and checks the structure of the files it writes, and that Calendar can import one `.ics` file.
   It reads real data but changes nothing in the apps.
 
@@ -277,5 +301,6 @@ There is no staging directory: writing every item to disk on every run, only to 
 2. The shared parts (name cleaning, the join, applying changes), with their tests, in `eventdump`.
 3. `eventdump`, then `reminderdump`, which reuses most of it.
 4. `notedump`.
-5. `photodump`, which shares the naming, the join and applying changes.
-6. Man pages, `README.md`, `CHANGELOG.md`, `SECURITY.md`, then release 1.0.0 following the Repository Style Guide.
+5. `contactdump`, which reuses most of `eventdump`.
+6. `photodump`, which shares the naming, the join and applying changes.
+7. Man pages, `README.md`, `CHANGELOG.md`, `SECURITY.md`, then release 1.0.0 following the Repository Style Guide.

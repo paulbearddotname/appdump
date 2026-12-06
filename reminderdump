@@ -26,6 +26,9 @@
 # Fail a pipeline if any stage fails, not just the last one
 set -o pipefail
 
+# Exit on the first failing command, so that a failure stops the run before it changes DEST
+set -e
+
 usage ()
 {
     local SCRIPT_NAME
@@ -48,7 +51,7 @@ Options:
 
 Examples:
   Back up every list, removing completed and deleted reminders
-    ${SCRIPT_NAME:?} -d ~/Backups/Reminders
+    ${SCRIPT_NAME:?} -d ~/Dumps/Reminders
 
 Limitations:
   completed reminders are left out
@@ -96,19 +99,13 @@ then
     exit 1
 fi
 
-# Wanted and existing records: path, size, modification time, source
-declare -i PATH_C=1 SIZE_C=2 MTIME_C=3 SRC_C=4
+# Wanted and existing records: key (the path in lower case), path, size, modification time, source
+declare -i KEY_C=1 PATH_C=2 SIZE_C=3 MTIME_C=4 SRC_C=5
 
-# Joined records: the wanted record, then the existing size and modification time
-declare -i DEST_SIZE_C=5 DEST_MTIME_C=6
-
-# Change records: change, path, source, modification time
-declare -i CHANGE_C=1 CHANGE_PATH_C=2 CHANGE_SRC_C=3
-
-# Print each incomplete reminder as a JSON line, and each list before its reminders
+# Print each incomplete reminder as a JSON line, with its list's name
 read-reminders ()
 {
-    osascript -l JavaScript <<'EOJ'
+    if ! osascript -l JavaScript <<'EOJ'
 ObjC.import('Foundation');
 
 function run() {
@@ -137,8 +134,6 @@ function run() {
     var ids = lists.id();
 
     for (var l = 0; l < ids.length; l++) {
-        emit({type: 'list', id: ids[l], name: names[l], hash: hash(ids[l])});
-
         var reminders = lists[l].reminders.whose({completed: false});
         var reminderIds = reminders.id();
         if (reminderIds.length === 0) {
@@ -157,8 +152,7 @@ function run() {
 
         for (var i = 0; i < reminderIds.length; i++) {
             emit({
-                type: 'reminder',
-                list: ids[l],
+                list: names[l],
                 id: reminderIds[i],
                 hash: hash(reminderIds[i]),
                 name: reminderNames[i],
@@ -175,13 +169,15 @@ function run() {
     }
 }
 EOJ
+    then
+        echo "Reminders can't be read. If access was refused, allow it in System Settings > Privacy & Security > Automation" >&2
+        return 1
+    fi
 }
 
-# Turn the JSON lines into the wanted records ($PASS wanted), or into the path, time and content of the reminders at $POSITIONS ($PASS files)
-read -r -d '' REMINDERS_JQ <<'EOD'
-# Warn on stderr, passing the input through
-def warn(message): (message + "\n" | stderr) as $ignored | .;
-
+# Turn each JSON line into the parts of its file's path, its size, modification time, and the file's content as a JSON string:
+# list, due date or -, title, hash, size, modification time, content
+read -r -d '' REMINDERS_JQ <<'EOD' || true # read returns 1 at the end of the text, which is not an error
 # Make a name safe as a file name
 def clean_name:
     gsub("[/:]"; "-")
@@ -199,24 +195,6 @@ def clean_title:
 def clean_folder:
     (. // "" | clean_name) as $name
     | if $name == "" then "Untitled" else $name end;
-
-# Add each folder's hash to the names of sibling folders that clash
-def unclash_folders:
-    group_by([.parent, (.name | ascii_downcase)])
-    | map(if length > 1 then map(.name += " " + .hash) else . end)
-    | add // [];
-
-# Give each item its path, adding its hash to the names that clash, then " 2", " 3" to any that still do
-def unclash_items:
-    def key: (.dir + "/" + .base + .ext) | ascii_downcase;
-    group_by(key)
-    | map(if length > 1 then map(if .hash then .base += " " + .hash else . end) else . end)
-    | add // []
-    | group_by(key)
-    | map(sort_by(.pos) | to_entries | map(.key as $n | .value | if $n > 0 then .base += " \($n + 1)" | warn("\(.dir)/\(.base)\(.ext) has the same name as another item") else . end))
-    | add // []
-    | map(.path = .dir + "/" + .base + .ext)
-    | sort_by(.pos);
 
 # Escape a TEXT value
 def ics_text: gsub("\\\\"; "\\\\") | gsub(";"; "\\;") | gsub(","; "\\,") | gsub("\r\n|\r|\n"; "\\n");
@@ -243,14 +221,14 @@ def ics_prop(name; value): (value // "") as $value | if $value == "" then empty 
 # Due on a day with no time: an all-day due date, with no other due date, or the same one
 def allday_due: .allday != null and (.due == null or .due == .allday);
 
-def ics($list):
+def ics:
     . as $r
     | [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
         "PRODID:-//Paul Beard//reminderdump 1.0.0//EN",
         "CALSCALE:GREGORIAN",
-        ics_prop("X-WR-CALNAME"; $list),
+        ics_prop("X-WR-CALNAME"; .list),
         "BEGIN:VTODO",
         ics_prop("UID"; .id),
         "DTSTAMP:" + (.modified // .created // 0 | ics_utc),
@@ -274,79 +252,94 @@ def ics($list):
       ]
     | ics_lines;
 
-. as $lines
-| ($lines | map(select(.type == "list") | {key: .id, value: .name}) | from_entries) as $list_names
-| ($lines | map(select(.type == "list") | {id, hash, parent: "", name: (.name | clean_folder)}) | unclash_folders | map({key: .id, value: .name}) | from_entries) as $lists
-| [$lines | to_entries[] | select(.value.type == "reminder") | .value + {pos: .key}]
-| map(. + {
-    dir: $lists[.list],
-    base: ((if allday_due then (.allday | floor | strflocaltime("%Y-%m-%d")) + " " elif .due then (.due | floor | strflocaltime("%Y-%m-%d %H%M%S")) + " " else "" end) + (.name | clean_title)),
-    ext: ".ics",
-    mtime: (.modified // .created // 0 | floor)
-  })
-| unclash_items
-| if $PASS == "wanted" then
-    .[] | [.path, (ics($list_names[.list] // "") | utf8bytelength), .mtime, .pos] | map(tostring) | join("\t")
-  else
-    ($POSITIONS | map({key: tostring, value: true}) | from_entries) as $positions
-    | sort_by(.path) | .[] | select($positions[.pos | tostring]) | .path, (.mtime | strftime("%Y-%m-%dT%H:%M:%SZ")), (ics($list_names[.list] // "") | .[:-1])
-  end
+ics as $ics
+| [
+    (.list | clean_folder),
+    (if allday_due then .allday | floor | strflocaltime("%Y-%m-%d") elif .due then .due | floor | strflocaltime("%Y-%m-%d %H%M%S") else "-" end),
+    (.name | clean_title),
+    .hash,
+    ($ics | utf8bytelength),
+    (.modified // .created // 0 | floor),
+    ($ics | tojson)
+  ]
+| map(tostring)
+| join("\t")
 EOD
 
-# Print the argument, followed by a newline, unless it is empty
-lines ()
+# Join each reminder's list, due date, title and hash into its path.
+# Every file gets its reminder's hash, as titles repeat, and lists with the same name share a folder.
+# list, due date or -, title, hash, size, modification time, content -> path, size, modification time, content
+reminder-files ()
 {
-    if [[ "${1?}" ]]
-    then
-        echo "${1?}"
-    fi
+    local LIST DATE TITLE HASH SIZE MTIME CONTENT NAME
+
+    while IFS=$'\t' read -r LIST DATE TITLE HASH SIZE MTIME CONTENT
+    do
+        NAME="${TITLE?} ${HASH?}"
+        if [[ "${DATE?}" != - ]] # A reminder with no due date has no date in its name
+        then
+            NAME="${DATE?} ${NAME?}"
+        fi
+
+        echo "${LIST?}/${NAME?}.ics"$'\t'"${SIZE?}"$'\t'"${MTIME?}"$'\t'"${CONTENT?}"
+    done
 }
 
-# Print the existing files of the given extension, and leftover temporary files: path, size, modification time
+# Put the path in lower case in front of each record, as a key to compare paths ignoring case, as APFS volumes usually do
+# path, ... -> key, path, ...
+add-key ()
+{
+    LC_ALL=C awk -F '\t' -v OFS='\t' '{ print tolower($1), $0 }'
+}
+
+# Print the existing files of the given extension, and leftover temporary files: key, path, size, modification time
 existing-files ()
 {
     local EXT
 
     EXT=$1
 
-    find . \( -name '.?*' ! \( -type f -name ".*.${EXT:?}.tmp" \) \) -prune -o -type f \( -name "*.${EXT:?}" -o -name ".*.${EXT:?}.tmp" \) -exec stat -f '%N%t%z%t%m' -- {} + |
+    find . -name '.?*' -prune -o -type f \( -name "*.${EXT:?}" -o -name "*.${EXT:?}.tmp" \) -exec stat -f '%N%t%z%t%m' -- {} + |
 
     # ./path -> path
     sed -e 's|^\./||' |
 
-    LC_ALL=C sort -t $'\t' -k "${PATH_C:?},${PATH_C:?}"
+    add-key |
+
+    LC_ALL=C sort -t $'\t' -k "${KEY_C:?},${KEY_C:?}"
 }
 
-# Join the wanted and existing records, and print the changes: + to write, - to delete
+# Join the wanted records on stdin with the existing ones, and print the + changes to write.
+# Send the - changes to fd 3, to delete only once the whole run has succeeded.
 find-changes ()
 {
-    local WANTED EXISTING
+    local FILE SIZE MTIME SRC DEST_FILE DEST_SIZE DEST_MTIME
 
-    WANTED=$1
-    EXISTING=$2
-
-    lines "${WANTED?}" |
     {
-        lines "${EXISTING?}" |
+        existing-files "$@" |
 
-        LC_ALL=C join -t $'\t' -1 "${PATH_C:?}" -2 "${PATH_C:?}" -a 1 -a 2 -e - \
-                      -o "0,1.${SIZE_C:?},1.${MTIME_C:?},1.${SRC_C:?},2.${SIZE_C:?},2.${MTIME_C:?}" /dev/fd/4 -
+        # On the keys, so that paths are compared ignoring case, as APFS volumes usually do
+        LC_ALL=C join -t $'\t' -1 "${KEY_C:?}" -2 "${KEY_C:?}" -a 1 -a 2 -e - \
+                      -o "1.${PATH_C:?},1.${SIZE_C:?},1.${MTIME_C:?},1.${SRC_C:?},2.${PATH_C:?},2.${SIZE_C:?},2.${MTIME_C:?}" /dev/fd/4 -
     } 4<&0 |
 
-    # path, size, time, source, DEST size, DEST time -> change, path, source, time
-    awk -F '\t' -v 'OFS=\t' -v "DELETE=${DELETE:?}" \
-        -v "PATH_C=${PATH_C:?}" -v "SIZE_C=${SIZE_C:?}" -v "MTIME_C=${MTIME_C:?}" -v "SRC_C=${SRC_C:?}" \
-        -v "DEST_SIZE_C=${DEST_SIZE_C:?}" -v "DEST_MTIME_C=${DEST_MTIME_C:?}" '
-        $SRC_C == "-" {
-            if (DELETE == 0) print "-", $PATH_C, "-", "-" # Not wanted
-            next
-        }
-        $MTIME_C == "-" {
-            next # Not exportable this run, so its file is kept
-        }
-        $DEST_MTIME_C == "-" || $MTIME_C != $DEST_MTIME_C || ($SIZE_C != "-" && $SIZE_C != $DEST_SIZE_C) {
-            print "+", $PATH_C, $SRC_C, $MTIME_C
-        }'
+    # path, size, time, source, DEST path, DEST size, DEST time -> change, path, source, time
+    while IFS=$'\t' read -r FILE SIZE MTIME SRC DEST_FILE DEST_SIZE DEST_MTIME
+    do
+        if [[ "${SRC?}" == - ]] # Not wanted
+        then
+            if [[ ${DELETE:?} -eq 0 ]]
+            then
+                echo "-"$'\t'"${DEST_FILE?}"$'\t'"-"$'\t'"-" >&3
+            fi
+        elif [[ "${MTIME?}" == - ]] # Not exportable this run, so its file is kept
+        then
+            continue
+        elif [[ "${DEST_MTIME?}" == - || "${MTIME?}" != "${DEST_MTIME?}" || ( "${SIZE?}" != - && "${SIZE?}" != "${DEST_SIZE?}" ) ]]
+        then
+            echo "+"$'\t'"${FILE?}"$'\t'"${SRC?}"$'\t'"${MTIME?}"
+        fi
+    done
 }
 
 # Print the - changes, and unless a dry run, delete the files and the directories that leaves empty
@@ -358,11 +351,6 @@ delete-files ()
     FAILED=0
     while IFS=$'\t' read -r CHANGE FILE _
     do
-        if [[ "${CHANGE?}" != - ]]
-        then
-            continue
-        fi
-
         echo "${CHANGE:?}"$'\t'"${FILE:?}"
 
         if [[ ${DRY_RUN:?} -eq 0 ]]
@@ -388,16 +376,16 @@ delete-files ()
     return "${FAILED:?}"
 }
 
-# Print the + changes, for a dry run
-print-writes ()
+# Turn the + changes into NUL-terminated path, time and content
+change-contents ()
 {
-    awk -F '\t' -v 'OFS=\t' -v "CHANGE_C=${CHANGE_C:?}" -v "CHANGE_PATH_C=${CHANGE_PATH_C:?}" '
-        $CHANGE_C == "+" {
-            print $CHANGE_C, $CHANGE_PATH_C
-        }'
+    # change, path, content as JSON, time -> path, time, content
+    jq -R --raw-output0 '
+        split("\t") as [$change, $path, $content, $mtime]
+        | $path, ($mtime | tonumber | strftime("%Y-%m-%dT%H:%M:%SZ")), ($content | fromjson)'
 }
 
-# Read NUL-terminated path, time and content, and write each file through a temporary file
+# Read NUL-terminated path, time and content, print each as a + change, and unless a dry run, write each file through a temporary file
 write-files ()
 {
     local FILE TIME CONTENT TMP
@@ -410,9 +398,14 @@ write-files ()
     do
         echo "+"$'\t'"${FILE:?}"
 
-        TMP=${FILE%/*}/.${FILE##*/}.tmp
+        if [[ ${DRY_RUN:?} -eq 0 ]]
+        then
+            continue
+        fi
+
+        TMP=${FILE:?}.tmp
         if ! { mkdir -p -- "${FILE%/*}" &&
-               echo "${CONTENT?}" >"${TMP:?}" &&
+               printf '%s' "${CONTENT?}" >"${TMP:?}" &&
                touch -d "${TIME:?}" -- "${TMP:?}" &&
                mv -f -- "${TMP:?}" "${FILE:?}"; }
         then
@@ -423,53 +416,33 @@ write-files ()
     return "${FAILED:?}"
 }
 
-cd -- "${DEST:?}" ||
-exit
+T=$(mktemp -d -- "${TMPDIR:-/tmp}/$(basename -- "$0").XXXXXX")
 
-if ! JSON=$(read-reminders)
-then
-    echo "Reminders can't be read, allow access in System Settings > Privacy & Security > Automation" >&2
-    exit 1
-fi
+# Called by the EXIT trap, which shellcheck can't see
+# shellcheck disable=SC2329
+_trap ()
+{
+    rm -rf -- "${T:?}"
+}
+trap _trap EXIT
 
-WANTED=$(lines "${JSON?}" |
+cd -- "${DEST:?}"
 
-    jq -r -s --arg PASS wanted --slurpfile POSITIONS /dev/null "${REMINDERS_JQ:?}" |
+read-reminders |
 
-    LC_ALL=C sort -t $'\t' -k "${PATH_C:?},${PATH_C:?}") ||
-exit
+jq -r "${REMINDERS_JQ:?}" |
 
-EXISTING=$(existing-files ics) ||
-exit
+reminder-files |
 
-if [[ ${DELETE:?} -eq 0 && ! "${WANTED?}" && "${EXISTING?}" ]]
-then
-    echo 'no reminders read, not deleting' >&2
-    exit 1
-fi
+add-key |
 
-CHANGES=$(find-changes "${WANTED?}" "${EXISTING?}") ||
-exit
+LC_ALL=C sort -t $'\t' -k "${KEY_C:?},${KEY_C:?}" |
 
-declare -i STATUS=0
+find-changes ics 3>"${T:?}/deletes" |
 
-lines "${CHANGES?}" | delete-files ||
-STATUS=1
+change-contents |
 
-if [[ ${DRY_RUN:?} -eq 0 ]]
-then
-    lines "${CHANGES?}" | print-writes
-else
-    POSITIONS=$(lines "${CHANGES?}" | awk -F '\t' -v "CHANGE_C=${CHANGE_C:?}" -v "CHANGE_SRC_C=${CHANGE_SRC_C:?}" '$CHANGE_C == "+" { print $CHANGE_SRC_C }')
-    if [[ "${POSITIONS?}" ]]
-    then
-        lines "${JSON?}" |
+write-files
 
-        jq -s --raw-output0 --arg PASS files --slurpfile POSITIONS <(lines "${POSITIONS?}") "${REMINDERS_JQ:?}" |
-
-        write-files ||
-        STATUS=1
-    fi
-fi
-
-exit "${STATUS:?}"
+# Delete only now that every stage has succeeded, so that a failure reading Reminders never looks like deleted reminders
+delete-files <"${T:?}/deletes"

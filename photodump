@@ -26,6 +26,9 @@
 # Fail a pipeline if any stage fails, not just the last one
 set -o pipefail
 
+# Exit on the first failing command, so that a failure stops the run before it changes DEST
+set -e
+
 usage ()
 {
     local SCRIPT_NAME
@@ -49,7 +52,7 @@ Options:
 
 Examples:
   Clone the library into a folder, removing deleted photos
-    ${SCRIPT_NAME:?} -d ~/Photos
+    ${SCRIPT_NAME:?} -d ~/Dumps/Photos
 
 Limitations:
   DEST must be on the same APFS volume as LIBRARY
@@ -120,10 +123,8 @@ then
 fi
 
 # Physical paths, to check that neither is inside the other
-LIBRARY=$(cd -- "${LIBRARY:?}" && pwd -P) ||
-exit
-DEST=$(cd -- "${DEST:?}" && pwd -P) ||
-exit
+LIBRARY=$(cd -- "${LIBRARY:?}" && pwd -P)
+DEST=$(cd -- "${DEST:?}" && pwd -P)
 
 if [[ "${DEST:?}/" == "${LIBRARY:?}/"* ]]
 then
@@ -137,8 +138,7 @@ then
     exit 1
 fi
 
-T=$(mktemp -d -- "${TMPDIR:-/tmp}/$(basename -- "$0").XXXXXX") ||
-exit
+T=$(mktemp -d -- "${TMPDIR:-/tmp}/$(basename -- "$0").XXXXXX")
 
 # Called by the EXIT trap, which shellcheck can't see
 # shellcheck disable=SC2329
@@ -148,184 +148,101 @@ _trap ()
 }
 trap _trap EXIT
 
-# Wanted and existing records: path, size, modification time, source
-declare -i PATH_C=1 SIZE_C=2 MTIME_C=3 SRC_C=4
-
-# Joined records: the wanted record, then the existing size and modification time
-declare -i DEST_SIZE_C=5 DEST_MTIME_C=6
+# Wanted and existing records: key (the path in lower case), path, size, modification time, source, folder
+declare -i KEY_C=1 PATH_C=2 SIZE_C=3 MTIME_C=4 SRC_C=5 DIR_C=6
 
 # Library files: source, size, modification time
 declare -i LIB_SRC_C=1 LIB_SIZE_C=2 LIB_MTIME_C=3
 
-# Files wanted from the database: source, path
-declare -i DB_SRC_C=1 DB_PATH_C=2
+# Files wanted from the database: source, album, file name
+declare -i DB_SRC_C=1 DB_ALBUM_C=2 DB_NAME_C=3
 
 # A snapshot of the database, which Photos may be writing to
 DB=${T:?}/Photos.sqlite
 
-# Run SQL on the snapshot, printing tab-separated rows, or JSON with -json
+# Run SQL on the snapshot, printing tab-separated rows
 query ()
 {
-    local -a MODE
-
-    MODE=()
-    if [[ "${1?}" == -json ]]
-    then
-        MODE=(-json)
-        shift
-    fi
-
-    sqlite3 -readonly -bail -separator $'\t' "${MODE[@]}" -- "${DB:?}" "${1:?}"
+    sqlite3 -readonly -bail -separator $'\t' -- "${DB:?}" "${1:?}"
 }
 
-# Check that a table has the given columns
-has-columns ()
+# Make the album and original file name of each asset safe as file names.
+# In bytes, so that the control characters are matched as bytes, whatever the locale.
+# album, original file name, ... -> album, original file name, ...
+clean-names ()
 {
-    local TABLE COLUMN NAMES COUNT
+    LC_ALL=C awk -F '\t' -v OFS='\t' '
+        function clean_name(name)
+        {
+            gsub(/[\/:]/, "-", name)
+            gsub(/[\001-\037\177]/, " ", name)
+            gsub(/ +/, " ", name)
+            sub(/^[ .]+/, "", name)
+            sub(/ +$/, "", name)
+            if (name == "")
+            {
+                name = "Untitled"
+            }
+            return name
+        }
 
-    TABLE=$1
-    shift
-
-    # The table and column names are constants, so they can be put in the SQL
-    NAMES=
-    for COLUMN in "$@"
-    do
-        NAMES=${NAMES:+${NAMES?},}"'${COLUMN:?}'"
-    done
-
-    COUNT=$(query "SELECT count(*) FROM pragma_table_info('${TABLE:?}') WHERE name IN (${NAMES:?})") &&
-    [[ "${COUNT?}" == "$#" ]]
+        {
+            $1 = clean_name($1)
+            $2 = clean_name($2)
+            print
+        }
+    '
 }
 
-# Turn the albums, assets and album members into source and path records
-read -r -d '' PHOTOS_JQ <<'EOD'
-# Make a name safe as a file name
-def clean_name:
-    gsub("[/:]"; "-")
-    | gsub("[\\x00-\\x1f\\x7f]"; " ")
-    | gsub(" +"; " ")
-    | sub("^[ .]+"; "")
-    | sub(" +$"; "");
-
-# A folder name, not cut
-def clean_folder:
-    (. // "" | clean_name) as $name
-    | if $name == "" then "Untitled" else $name end;
-
-# Add each folder's hash to the names of sibling folders that clash
-def unclash_folders:
-    group_by([.parent, (.name | ascii_downcase)])
-    | map(if length > 1 then map(.name += " " + .hash) else . end)
-    | add // [];
-
-# The folder and album names from the top of the library down to an album
-def album_path($albums; $pk; $depth):
-    ($albums[$pk | tostring]) as $album
-    | if $album == null or $album.ZKIND == 3999 or $depth > 100 then [] else album_path($albums; $album.parent; $depth + 1) + [$album.name] end;
-
-($ALBUMS[0] // []) as $album_rows
-| ($ASSETS[0] // []) as $asset_rows
-| ($MEMBERS[0] // []) as $member_rows
-
-# Folders and albums by Z_PK, with sibling names that clash told apart by their UUIDs
-| ($album_rows
-   | map(. + {parent: (.ZPARENTFOLDER // 0), name: (.ZTITLE | clean_folder), hash: ((.ZUUID // "") | .[0:8])})
-   | unclash_folders
-   | map({key: (.Z_PK | tostring), value: .})
-   | from_entries) as $albums
-
-# The directory of each album the user made
-| ($albums | to_entries | map(select(.value.ZKIND == 2) | {key, value: (["Albums"] + album_path($albums; .key; 0) | join("/"))}) | from_entries) as $album_dirs
-
-# The album directories of each asset
-| (reduce $member_rows[] as $member ({};
-    ($album_dirs[$member.album | tostring]) as $dir
-    | if $dir then .[$member.asset | tostring] += [$dir] else . end)) as $asset_dirs
-
-# Each asset's files: the original, and a Live Photo's video, named after the original file
-| [$asset_rows[]
-   | ((.ZORIGINALFILENAME // .ZFILENAME) | clean_folder | capture("^(?<stem>.*?)(?<ext>\\.[^.]*)?$")) as $original
-   | {
-       uuid: .ZUUID,
-       dirs: ($asset_dirs[.Z_PK | tostring] // ["No Album"]),
-       files: ([{src: "originals/\(.ZDIRECTORY)/\(.ZFILENAME)", stem: $original.stem, ext: ($original.ext // "")}]
-               + (if .ZKINDSUBTYPE == 2 then [{src: "originals/\(.ZDIRECTORY)/\(.ZUUID)_3.mov", stem: $original.stem, ext: ".mov"}] else [] end))
-     }]
-
-# Assets with a file name that another asset has too, ignoring case
-| ([.[] | .uuid as $uuid | .files[] | {name: (.stem + .ext | ascii_downcase), uuid: $uuid}]
-   | unique
-   | group_by(.name)
-   | map(select(length > 1) | .[].uuid)
-   | map({key: ., value: true})
-   | from_entries) as $clashing
-
-| .[]
-| .uuid as $uuid
-| .dirs as $dirs
-| .files[]
-| . as $file
-| (if $clashing[$uuid] then $file.stem + " " + ($uuid | .[0:8]) else $file.stem end) + $file.ext
-| $dirs[] as $dir
-| [$file.src, $dir + "/" + .]
-| join("\t")
-EOD
-
-# Print the argument, followed by a newline, unless it is empty
-lines ()
+# Put the path in lower case in front of each record, as a key to compare paths ignoring case, as APFS volumes usually do
+# path, ... -> key, path, ...
+add-key ()
 {
-    if [[ "${1?}" ]]
-    then
-        echo "${1?}"
-    fi
+    LC_ALL=C awk -F '\t' -v OFS='\t' '{ print tolower($1), $0 }'
 }
 
-# Join the wanted and existing records, and print the changes: + to write, - to delete
+# Join the wanted records on stdin with the existing ones, and print the + changes to write.
+# Send the - changes to fd 3, to delete only once the whole run has succeeded.
 find-changes ()
 {
-    local WANTED EXISTING
+    local FILE SIZE MTIME SRC DIR DEST_FILE DEST_SIZE DEST_MTIME
 
-    WANTED=$1
-    EXISTING=$2
-
-    lines "${WANTED?}" |
     {
-        lines "${EXISTING?}" |
+        existing-files |
 
-        LC_ALL=C join -t $'\t' -1 "${PATH_C:?}" -2 "${PATH_C:?}" -a 1 -a 2 -e - \
-                      -o "0,1.${SIZE_C:?},1.${MTIME_C:?},1.${SRC_C:?},2.${SIZE_C:?},2.${MTIME_C:?}" /dev/fd/4 -
+        # On the keys, so that paths are compared ignoring case, as APFS volumes usually do
+        LC_ALL=C join -t $'\t' -1 "${KEY_C:?}" -2 "${KEY_C:?}" -a 1 -a 2 -e - \
+                      -o "1.${PATH_C:?},1.${SIZE_C:?},1.${MTIME_C:?},1.${SRC_C:?},1.${DIR_C:?},2.${PATH_C:?},2.${SIZE_C:?},2.${MTIME_C:?}" /dev/fd/4 -
     } 4<&0 |
 
-    # path, size, time, source, DEST size, DEST time -> change, path, source, time
-    awk -F '\t' -v 'OFS=\t' -v "DELETE=${DELETE:?}" \
-        -v "PATH_C=${PATH_C:?}" -v "SIZE_C=${SIZE_C:?}" -v "MTIME_C=${MTIME_C:?}" -v "SRC_C=${SRC_C:?}" \
-        -v "DEST_SIZE_C=${DEST_SIZE_C:?}" -v "DEST_MTIME_C=${DEST_MTIME_C:?}" '
-        $SRC_C == "-" {
-            if (DELETE == 0) print "-", $PATH_C, "-", "-" # Not wanted
-            next
-        }
-        $MTIME_C == "-" {
-            next # Not exportable this run, so its file is kept
-        }
-        $DEST_MTIME_C == "-" || $MTIME_C != $DEST_MTIME_C || ($SIZE_C != "-" && $SIZE_C != $DEST_SIZE_C) {
-            print "+", $PATH_C, $SRC_C, $MTIME_C
-        }'
+    # path, size, time, source, folder, DEST path, DEST size, DEST time -> change, path, source, time, folder
+    while IFS=$'\t' read -r FILE SIZE MTIME SRC DIR DEST_FILE DEST_SIZE DEST_MTIME
+    do
+        if [[ "${SRC?}" == - ]] # Not wanted
+        then
+            if [[ ${DELETE:?} -eq 0 ]]
+            then
+                echo "-"$'\t'"${DEST_FILE?}"$'\t'"-"$'\t'"-" >&3
+            fi
+        elif [[ "${MTIME?}" == - ]] # Not exportable this run, so its file is kept
+        then
+            continue
+        elif [[ "${DEST_MTIME?}" == - || "${MTIME?}" != "${DEST_MTIME?}" || ( "${SIZE?}" != - && "${SIZE?}" != "${DEST_SIZE?}" ) ]]
+        then
+            echo "+"$'\t'"${FILE?}"$'\t'"${SRC?}"$'\t'"${MTIME?}"$'\t'"${DIR?}"
+        fi
+    done
 }
 
-# Print the - changes, and unless a dry run, delete the files and the directories that leaves empty
+# Print the - changes, and unless a dry run, delete the files
 delete-files ()
 {
-    local CHANGE FILE DIR
+    local CHANGE FILE
     local -i FAILED
 
     FAILED=0
     while IFS=$'\t' read -r CHANGE FILE _
     do
-        if [[ "${CHANGE?}" != - ]]
-        then
-            continue
-        fi
-
         echo "${CHANGE:?}"$'\t'"${FILE:?}"
 
         if [[ ${DRY_RUN:?} -eq 0 ]]
@@ -336,16 +253,7 @@ delete-files ()
         if ! rm -f -- "${FILE:?}"
         then
             FAILED=1
-            continue
         fi
-
-        DIR=${FILE:?}
-        while [[ "${DIR?}" == */* ]]
-        do
-            DIR=${DIR%/*}
-            rmdir -- "${DIR:?}" 2>/dev/null ||
-            break
-        done
     done
 
     return "${FAILED:?}"
@@ -368,74 +276,87 @@ library-files ()
 # Print each file wanted in DEST: path, size, modification time, source
 wanted-files ()
 {
-    library-files |
+    local ALBUM NAME DIR FILE UUID KIND SHARED STEM EXT SIZE MTIME SRC
+
+    query "${ASSETS_SQL:?}" |
+
+    clean-names |
+
+    # The files of each asset: the original, and a Live Photo's video, named after the original with .mov
+    # album, original file name, directory, file name, UUID, kind subtype, shared name -> source, album, file name
+    while IFS=$'\t' read -r ALBUM NAME DIR FILE UUID KIND SHARED
+    do
+        # The name without its extension, and the extension with its dot, if it has one
+        STEM=${NAME%.*}
+        EXT=${NAME#"${STEM}"}
+
+        # Photos whose names are the same as another's, such as an edited copy and its original, are told apart by their ids
+        if [[ "${SHARED?}" == 1 ]]
+        then
+            STEM="${STEM} ${UUID?}"
+        fi
+
+        echo "originals/${DIR?}/${FILE?}"$'\t'"${ALBUM?}"$'\t'"${STEM}${EXT}"
+
+        if [[ "${KIND?}" == 2 ]] # A Live Photo, whose video is <UUID>_3.mov
+        then
+            echo "originals/${DIR?}/${UUID?}_3.mov"$'\t'"${ALBUM?}"$'\t'"${STEM}.mov"
+        fi
+    done |
+
+    LC_ALL=C sort -t $'\t' -k "${DB_SRC_C:?},${DB_SRC_C:?}" |
     {
-        jq -r -n --slurpfile ALBUMS <(query -json "${ALBUMS_SQL:?}") \
-                 --slurpfile ASSETS <(query -json "${ASSETS_SQL:?}") \
-                 --slurpfile MEMBERS <(query -json "${MEMBERS_SQL:?}") \
-                 "${PHOTOS_JQ:?}" |
+        library-files |
+        {
+            # source, album, file name -> album, file name, size, modification time, source
+            LC_ALL=C join -t $'\t' -1 "${DB_SRC_C:?}" -2 "${LIB_SRC_C:?}" -a 1 -e - \
+                          -o "1.${DB_ALBUM_C:?},1.${DB_NAME_C:?},2.${LIB_SIZE_C:?},2.${LIB_MTIME_C:?},0" /dev/fd/4 - &&
 
-        LC_ALL=C sort -t $'\t' -k "${DB_SRC_C:?},${DB_SRC_C:?}" |
-
-        # source, path -> path, size, modification time, source
-        LC_ALL=C join -t $'\t' -1 "${LIB_SRC_C:?}" -2 "${DB_SRC_C:?}" -a 2 -e - \
-                      -o "2.${DB_PATH_C:?},1.${LIB_SIZE_C:?},1.${LIB_MTIME_C:?},0" /dev/fd/4 - &&
-
-        # Drain the library files join didn't read, so their writer doesn't get SIGPIPE
-        cat >/dev/null <&4
+            # Drain the library files join didn't read, so their writer doesn't get SIGPIPE
+            cat >/dev/null
+        }
     } 4<&0 |
 
-    # Warn once for each original that isn't on the Mac
-    awk -F '\t' -v "PATH_C=${PATH_C:?}" -v "MTIME_C=${MTIME_C:?}" -v "SRC_C=${SRC_C:?}" '
-        $MTIME_C == "-" && !warned[$SRC_C]++ {
-            name = $PATH_C
-            sub(/.*\//, "", name)
-            print name " is not downloaded" > "/dev/stderr"
-        }
-        {
-            print
-        }' |
+    # Warn for each original that isn't on the Mac, and join the album and file name into the path that DEST is joined on
+    # album, file name, size, modification time, source -> path, size, modification time, source, folder
+    while IFS=$'\t' read -r ALBUM NAME SIZE MTIME SRC
+    do
+        if [[ "${MTIME?}" == - ]]
+        then
+            echo "${NAME?} is not downloaded" >&2
+        fi
 
-    LC_ALL=C sort -t $'\t' -k "${PATH_C:?},${PATH_C:?}"
+        echo "${ALBUM?}/${NAME?}"$'\t'"${SIZE?}"$'\t'"${MTIME?}"$'\t'"${SRC?}"$'\t'"${ALBUM?}"
+    done |
+
+    add-key |
+
+    LC_ALL=C sort -t $'\t' -k "${KEY_C:?},${KEY_C:?}"
 }
 
-# Print the files already in DEST's two folders: path, size, modification time
+# Print the files already in DEST's folders, but not those directly in DEST, which are never a photo: path, size, modification time
 existing-files ()
 {
-    local -a DIRS
+    find . -name '.?*' -prune -o -type f -path './*/*' -exec stat -f '%N%t%z%t%m' -- {} + |
 
-    DIRS=()
-    if [[ -d Albums ]]
-    then
-        DIRS+=(Albums)
-    fi
-    if [[ -d 'No Album' ]]
-    then
-        DIRS+=('No Album')
-    fi
+    # ./path -> path
+    sed -e 's|^\./||' |
 
-    if [[ ${#DIRS[@]} -gt 0 ]]
-    then
-        find "${DIRS[@]}" -name '.?*' -prune -o -type f -exec stat -f '%N%t%z%t%m' -- {} + |
+    add-key |
 
-        LC_ALL=C sort -t $'\t' -k "${PATH_C:?},${PATH_C:?}"
-    fi
+    LC_ALL=C sort -t $'\t' -k "${KEY_C:?},${KEY_C:?}"
 }
 
-# Print the + changes, and unless a dry run, clone each file into place
+# Print the + changes, and unless a dry run, clone each file into place.
+# A file that is already there isn't replaced: originals don't change, so it is another photo with the same name.
 clone-files ()
 {
-    local CHANGE FILE SRC
+    local CHANGE FILE SRC DIR
     local -i FAILED
 
     FAILED=0
-    while IFS=$'\t' read -r CHANGE FILE SRC _
+    while IFS=$'\t' read -r CHANGE FILE SRC _ DIR
     do
-        if [[ "${CHANGE?}" != + ]]
-        then
-            continue
-        fi
-
         echo "${CHANGE:?}"$'\t'"${FILE:?}"
 
         if [[ ${DRY_RUN:?} -eq 0 ]]
@@ -443,96 +364,81 @@ clone-files ()
             continue
         fi
 
-        # clonefile can't replace a file, so delete the old one first
-        if ! { mkdir -p -- "${FILE%/*}" &&
-               rm -f -- "${FILE:?}" &&
-               cp -c -p -- "${LIBRARY:?}/${SRC:?}" "${FILE:?}"; }
+        if ! { mkdir -p -- "${DIR:?}" &&
+               cp -c -p -n -- "${LIBRARY:?}/${SRC:?}" "${FILE:?}"; }
         then
-            FAILED=1
+            if [[ -e "${FILE:?}" ]]
+            then
+                echo "${FILE:?} already exists, so it isn't cloned, as more than one photo or album has that name" >&2
+            else
+                FAILED=1
+            fi
         fi
     done
 
     return "${FAILED:?}"
 }
 
-if ! cp -c -p -- "${LIBRARY:?}/database/Photos.sqlite" "${T:?}/"
-then
-    echo "LIBRARY can't be read, give the terminal Full Disk Access" >&2
-    exit 1
-fi
+# The database, and its write-ahead log and index when there are any, which hold the changes Photos hasn't yet written to it
+cp -c -p -- "${LIBRARY:?}"/database/Photos.sqlite* "${T:?}/"
 
-for SUFFIX in -wal -shm
-do
-    if [[ -f "${LIBRARY:?}/database/Photos.sqlite${SUFFIX:?}" ]]
-    then
-        cp -c -p -- "${LIBRARY:?}/database/Photos.sqlite${SUFFIX:?}" "${T:?}/" ||
-        exit
-    fi
-done
+# The table of album members, and its album and asset columns, whose numbers change between versions of Photos.
+# If there is no such table, the empty name stops the run at the next query.
+MEMBERS_TABLE=$(query "SELECT m.name
+FROM sqlite_master AS m
+JOIN pragma_table_info(m.name) AS c
+WHERE m.type = 'table'
+AND m.name GLOB 'Z_[0-9]*ASSETS'
+AND c.name GLOB 'Z_[0-9]*ALBUMS'")
 
-if ! has-columns ZASSET Z_PK ZUUID ZDIRECTORY ZFILENAME ZKINDSUBTYPE ZTRASHEDSTATE ||
-   ! has-columns ZADDITIONALASSETATTRIBUTES ZASSET ZORIGINALFILENAME ||
-   ! has-columns ZGENERICALBUM Z_PK ZUUID ZTITLE ZKIND ZPARENTFOLDER ZTRASHEDSTATE
-then
-    echo 'LIBRARY has an unknown database layout' >&2
-    exit 1
-fi
+ALBUM_COLUMN=$(query "SELECT name
+FROM pragma_table_info('${MEMBERS_TABLE:?}')
+WHERE name GLOB 'Z_[0-9]*ALBUMS'")
 
-# The table of album members, and its album and asset columns, whose numbers change between versions of Photos
-MEMBERS_TABLE=$(query "SELECT m.name, a.name, b.name
-                       FROM sqlite_master AS m
-                       JOIN pragma_table_info(m.name) AS a
-                       JOIN pragma_table_info(m.name) AS b
-                       WHERE m.type = 'table'
-                       AND m.name GLOB 'Z_[0-9]*ASSETS'
-                       AND a.name GLOB 'Z_[0-9]*ALBUMS'
-                       AND b.name GLOB 'Z_[0-9]*ASSETS'") ||
-exit
+ASSET_COLUMN=$(query "SELECT name
+FROM pragma_table_info('${MEMBERS_TABLE:?}')
+WHERE name GLOB 'Z_[0-9]*ASSETS'")
 
-if [[ ! "${MEMBERS_TABLE?}" =~ ^(Z_[0-9]+ASSETS)$'\t'(Z_[0-9]+ALBUMS)$'\t'(Z_[0-9]+ASSETS)$ ]]
-then
-    echo 'LIBRARY has an unknown database layout' >&2
-    exit 1
-fi
+# Each asset, in each of its albums, in Hidden if it is hidden, or else in No Album:
+# album, original file name, directory, file name, UUID, kind subtype, shared name.
+# Tabs and line breaks in names become spaces, as they would split the records.
+# The table and column names come from the database's own list of tables and columns.
+ASSETS_SQL="WITH asset AS (
+SELECT a.Z_PK, a.ZUUID, a.ZDIRECTORY, a.ZFILENAME, coalesce(a.ZKINDSUBTYPE, 0) AS kind,
+replace(replace(replace(coalesce(x.ZORIGINALFILENAME, a.ZFILENAME, ''), char(9), ' '), char(10), ' '), char(13), ' ') AS name
+FROM ZASSET AS a
+LEFT JOIN ZADDITIONALASSETATTRIBUTES AS x ON x.ZASSET = a.Z_PK
+WHERE coalesce(a.ZTRASHEDSTATE, 0) = 0 -- 1 is in Recently Deleted
+),
+named AS (
+-- 1 if another asset has the same name, ignoring case, as APFS volumes usually do
+SELECT *, count(*) OVER (PARTITION BY lower(name)) > 1 AS shared
+FROM asset
+),
+member AS (
+SELECT m.${ASSET_COLUMN:?} AS asset,
+replace(replace(replace(coalesce(g.ZTITLE, ''), char(9), ' '), char(10), ' '), char(13), ' ') AS title
+FROM ${MEMBERS_TABLE:?} AS m
+JOIN ZGENERICALBUM AS g ON g.Z_PK = m.${ALBUM_COLUMN:?}
+WHERE g.ZKIND = 2 -- An album the user made, not a folder, smart album or shared album
+AND coalesce(g.ZTRASHEDSTATE, 0) = 0 -- 1 is in Recently Deleted
+UNION ALL
+SELECT Z_PK, 'Hidden'
+FROM ZASSET
+WHERE ZHIDDEN = 1 -- In the Hidden album, which isn't in ZGENERICALBUM
+)
+SELECT CASE WHEN m.asset IS NULL THEN 'No Album' ELSE m.title END,
+n.name, n.ZDIRECTORY, n.ZFILENAME, n.ZUUID, n.kind, n.shared
+FROM named AS n
+LEFT JOIN member AS m ON m.asset = n.Z_PK"
 
-ALBUMS_SQL="SELECT Z_PK, ZUUID, ZTITLE, ZKIND, ZPARENTFOLDER
-            FROM ZGENERICALBUM
-            WHERE ZKIND IN (2, 3999, 4000)
-            AND coalesce(ZTRASHEDSTATE, 0) = 0"
+cd -- "${DEST:?}"
 
-ASSETS_SQL="SELECT a.Z_PK, a.ZUUID, a.ZDIRECTORY, a.ZFILENAME, a.ZKINDSUBTYPE, x.ZORIGINALFILENAME
-            FROM ZASSET AS a
-            LEFT JOIN ZADDITIONALASSETATTRIBUTES AS x ON x.ZASSET = a.Z_PK
-            WHERE coalesce(a.ZTRASHEDSTATE, 0) = 0"
+wanted-files |
 
-# The names come from the database, and are checked above to be table and column names
-MEMBERS_SQL="SELECT ${BASH_REMATCH[2]:?} AS album, ${BASH_REMATCH[3]:?} AS asset
-             FROM ${BASH_REMATCH[1]:?}"
+find-changes 3>"${T:?}/deletes" |
 
-cd -- "${DEST:?}" ||
-exit
+clone-files
 
-WANTED=$(wanted-files) ||
-exit
-
-EXISTING=$(existing-files) ||
-exit
-
-if [[ ${DELETE:?} -eq 0 && ! "${WANTED?}" && "${EXISTING?}" ]]
-then
-    echo 'no photos read, not deleting' >&2
-    exit 1
-fi
-
-CHANGES=$(find-changes "${WANTED?}" "${EXISTING?}") ||
-exit
-
-declare -i STATUS=0
-
-lines "${CHANGES?}" | delete-files ||
-STATUS=1
-
-lines "${CHANGES?}" | clone-files ||
-STATUS=1
-
-exit "${STATUS:?}"
+# Delete only now that every stage has succeeded, so that a failure reading the library never looks like deleted photos
+delete-files <"${T:?}/deletes"

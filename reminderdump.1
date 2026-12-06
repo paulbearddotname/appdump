@@ -12,11 +12,11 @@ Apple Reminders, in a folder per list
 \fBreminderdump\fR writes an iCalendar (.ics) file for each incomplete
 reminder in Apple Reminders, in a folder per list.
 .PP
-Each file is named after the reminder's due date and title:
-\fB2026\-12\-10 170000 Send invoice.ics\fR, \fB2026\-12\-05 Milk.ics\fR for
-one due on a day, or \fBBuy stamps.ics\fR for one with no due date.
-When two reminders in a list would get the same name, each gets a short hash
-of its id.
+Each file is named after the reminder's due date and title, and a short
+hash of its id: \fB2026\-12\-10 170000 Send invoice 3f9a0c12.ics\fR,
+\fB2026\-12\-05 Milk 9b01e7d4.ics\fR for one due on a day, or
+\fBBuy stamps 1c2d3e4f.ics\fR for one with no due date.
+Lists with the same name, ignoring case, share a folder.
 .PP
 Each change is printed on stdout: \fB+\fR and the path for a file written,
 \fB\-\fR and the path for a file deleted.
@@ -42,7 +42,7 @@ Back up every list, removing completed and deleted reminders:
 .PP
 .RS
 .nf
-reminderdump \-d ~/Backups/Reminders
+reminderdump \-d ~/Dumps/Reminders
 .fi
 .RE
 .SH BUGS

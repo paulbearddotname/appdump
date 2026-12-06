@@ -1,0 +1,234 @@
+#!/usr/bin/env bash
+
+# Exit on the first failing command. bash 3.2 ignores a failing [[ ]], so each check ends with || exit.
+set -e
+
+not ()
+{
+    ! "$@"
+}
+
+cd -- "$(dirname -- "$0")"
+
+T=$(mktemp -d -- "${TMPDIR:-/tmp}/$(basename -- "$0").XXXXXX")
+
+_trap ()
+{
+    rm -rf -- "${T:?}"
+}
+trap _trap EXIT
+
+trap 'echo "Error on line $LINENO." >&2' ERR
+
+# Dates in file names are local, so use one time zone everywhere
+export TZ=Europe/London
+
+# A stub osascript: without -e, it prints the fixture JSON lines in $STUB_DIR/json.
+# With -e, as notedump's second pass, it writes the fixture body $STUB_DIR/bodies/ID for each id, temporary file, file and time,
+# and records each id in $STUB_DIR/fetched.
+mkdir -- "${T:?}/bin"
+cat >"${T:?}/bin/osascript" <<'EOD'
+#!/usr/bin/env bash
+
+# With $STUB_DIR/fail, print the first record, then fail, as if the app stopped answering part way through
+if [[ -e "${STUB_DIR:?}/fail" ]]
+then
+    cat >/dev/null
+    head -n 1 -- "${STUB_DIR:?}/json"
+    echo 'execution error: Not authorised to send Apple events (-1743)' >&2
+    exit 1
+fi
+
+if [[ "${3-}" == -e ]]
+then
+    shift 4
+    while [[ $# -ge 4 ]]
+    do
+        echo "${1:?}" >>"${STUB_DIR:?}/fetched"
+        if [[ -f "${STUB_DIR:?}/bodies/${1:?}" ]]
+        then
+            cp -- "${STUB_DIR:?}/bodies/${1:?}" "${2:?}"
+            echo "ok"$'\t'"${2:?}"$'\t'"${3:?}"$'\t'"${4:?}"
+        else
+            echo "${1:?} is locked" >&2
+        fi
+        shift 4
+    done
+else
+    cat >/dev/null
+    cat -- "${STUB_DIR:?}/json"
+fi
+EOD
+chmod -- 755 "${T:?}/bin/osascript"
+PATH=${T:?}/bin:${PATH:?}
+
+export STUB_DIR=${T:?}/stub
+
+# Run a tool and keep its stdout in $OUT
+run ()
+{
+    OUT=$("$@")
+}
+
+# Check that $OUT has exactly the given lines, in any order
+expect ()
+{
+    local EXPECTED ACTUAL
+
+    EXPECTED=$(for LINE in "$@"; do echo "${LINE?}"; done | LC_ALL=C sort)
+    ACTUAL=$(echo -n "${OUT?}" | LC_ALL=C sort)
+    if [[ "${ACTUAL?}" != "${EXPECTED?}" ]]
+    then
+        echo "Expected:" >&2
+        echo "${EXPECTED?}" >&2
+        echo "Got:" >&2
+        echo "${ACTUAL?}" >&2
+        return 1
+    fi
+}
+
+# Start a fresh DEST and stub
+reset ()
+{
+    rm -rf -- "${T:?}/dest" "${STUB_DIR:?}"
+    mkdir -- "${T:?}/dest" "${STUB_DIR:?}" "${STUB_DIR:?}/bodies"
+    DEST=${T:?}/dest
+}
+
+echo 'Testing eventdump with -h, an unknown option, the wrong number of arguments, an empty DEST, and a missing DEST' >&2
+
+reset
+./eventdump -h 2>/dev/null
+not ./eventdump -x "${DEST:?}" 2>/dev/null
+not ./eventdump 2>/dev/null
+not ./eventdump "${DEST:?}" "${DEST:?}" 2>/dev/null
+not ./eventdump '' 2>/dev/null
+not ./eventdump "${T:?}/missing" 2>/dev/null
+
+echo 'Testing eventdump' >&2
+
+reset
+cat >"${STUB_DIR:?}/json" <<'EOD'
+{"calendar":"Home","uid":"u1","hash":"aaaaaaaa","summary":"Dentist, 2pm; bring \\ card","start":1764927000,"end":1764930600,"allday":false,"location":"12 High Street, Bath","description":"line one\nline two é😀 éééééééééééééééééééééééééééééééééééééééé long long long long long long long long long long long","url":"https://example.com/a","status":"confirmed","recurrence":null,"excluded":[],"stamp":1764583000,"attendees":[{"name":"Ann, B","email":"ann@example.com","status":"accepted"}],"alarms":[{"kind":"displayAlarms","interval":-15,"date":null}]}
+{"calendar":"Home","uid":"u2","hash":"bbbbbbbb","summary":"Christmas","start":1766620800,"end":1766707200,"allday":true,"stamp":1764583001}
+{"calendar":"Home","uid":"u3","hash":"cccccccc","summary":"Team","start":1765184400,"end":1765188000,"allday":false,"recurrence":"FREQ=WEEKLY;INTERVAL=1","excluded":[1765789200],"stamp":1764583002}
+{"calendar":"Home","uid":"u4","hash":"dddddddd","summary":"team","start":1765184400,"end":1765188000,"allday":false,"stamp":1764583003}
+{"calendar":"Work: A/B","uid":"u5","hash":"eeeeeeee","summary":"","start":1765184400,"end":null,"allday":false,"stamp":null}
+{"calendar":"Home","uid":"u6","hash":"ffffffff","summary":"-..a/b:c\nd 😀  ","start":1765184400,"end":1765188000,"allday":false,"stamp":1764583004}
+{"calendar":"Home","uid":"u7","hash":"12121212","summary":"0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789","start":1764720000,"end":1764806400,"allday":true,"stamp":1764583005}
+EOD
+
+# Two calendars called Home, in different accounts, share a folder, and every file has its event's hash
+HOME_DIR='Home'
+OTHER_DIR='Home'
+EVENTS=(
+    "+	${HOME_DIR:?}/2025-12-05 093000 Dentist, 2pm; bring \\ card aaaaaaaa.ics"
+    "+	${HOME_DIR:?}/2025-12-25 Christmas bbbbbbbb.ics"
+    "+	${HOME_DIR:?}/2025-12-08 090000 Team cccccccc.ics"
+    "+	${HOME_DIR:?}/2025-12-08 090000 team dddddddd.ics"
+    "+	Work- A-B/2025-12-08 090000 Untitled eeeeeeee.ics"
+    "+	${OTHER_DIR:?}/2025-12-08 090000 -..a-b-c d 😀 ffffffff.ics"
+    "+	${OTHER_DIR:?}/2025-12-03 01234567890123456789012345678901234567890123456789 12121212.ics"
+)
+
+run ./eventdump -n "${DEST:?}"
+expect "${EVENTS[@]}"
+[[ ! "$(ls -A -- "${DEST:?}")" ]] || exit
+
+run ./eventdump "${DEST:?}"
+expect "${EVENTS[@]}"
+
+run ./eventdump "${DEST:?}"
+expect
+
+DENTIST=${DEST:?}/${HOME_DIR:?}/'2025-12-05 093000 Dentist, 2pm; bring \ card aaaaaaaa.ics'
+grep -q -x -F $'SUMMARY:Dentist\\, 2pm\\; bring \\\\ card\r' "${DENTIST:?}" || exit
+grep -q -x -F $'ATTENDEE;CN="Ann, B";PARTSTAT=ACCEPTED:mailto:ann@example.com\r' "${DENTIST:?}" || exit
+grep -q -x -F $'TRIGGER:-PT15M\r' "${DENTIST:?}" || exit
+grep -q -x -F $'DTSTART:20251205T093000Z\r' "${DENTIST:?}" || exit
+[[ "$(stat -f '%m' -- "${DENTIST:?}")" == 1764583000 ]] || exit
+
+# Every line ends with CRLF, is at most 75 bytes, and folding splits no character
+not env LC_ALL=C grep -q -v $'\r$' -- "${DENTIST:?}"
+[[ ! "$(tr -d '\r' <"${DENTIST:?}" | LC_ALL=C awk 'length($0) > 75')" ]] || exit
+tr -d '\r' <"${DENTIST:?}" | iconv -f UTF-8 -t UTF-8 >/dev/null
+[[ "$(tr -d '\r' <"${DENTIST:?}" | awk '/^DESCRIPTION/ { d = 1 } /^ / && d { n++ } /^[A-Z]/ && !/^DESCRIPTION/ { d = 0 } END { print n }')" -ge 1 ]] || exit
+
+TEAM=${DEST:?}/${HOME_DIR:?}/'2025-12-08 090000 Team cccccccc.ics'
+grep -q -x -F $'DTSTART:20251208T090000\r' "${TEAM:?}" || exit
+grep -q -x -F $'RRULE:FREQ=WEEKLY;INTERVAL=1\r' "${TEAM:?}" || exit
+grep -q -x -F $'EXDATE:20251215T090000\r' "${TEAM:?}" || exit
+
+CHRISTMAS=${DEST:?}/${HOME_DIR:?}/'2025-12-25 Christmas bbbbbbbb.ics'
+grep -q -x -F $'DTSTART;VALUE=DATE:20251225\r' "${CHRISTMAS:?}" || exit
+grep -q -x -F $'DTEND;VALUE=DATE:20251226\r' "${CHRISTMAS:?}" || exit
+
+echo 'Testing eventdump with a changed time, a changed size, and leftover and foreign files' >&2
+
+touch -t 202001010000 -- "${CHRISTMAS:?}"
+echo 'extra' >>"${TEAM:?}"
+touch -d 2025-12-01T09:56:42Z -- "${TEAM:?}"
+echo 'leftover' >"${DEST:?}/${HOME_DIR:?}/2025-12-25 Christmas bbbbbbbb.ics.tmp"
+echo 'leftover' >"${DEST:?}/${HOME_DIR:?}/gone.ics.tmp"
+echo 'foreign' >"${DEST:?}/${HOME_DIR:?}/notes.txt"
+
+run ./eventdump "${DEST:?}"
+expect "+	${HOME_DIR:?}/2025-12-25 Christmas bbbbbbbb.ics" "+	${HOME_DIR:?}/2025-12-08 090000 Team cccccccc.ics"
+[[ -f "${DEST:?}/${HOME_DIR:?}/gone.ics.tmp" ]] || exit
+
+echo 'Testing eventdump with a title that changes only in case, with -d' >&2
+
+# The new name is the same file, ignoring case, so it is rewritten, and not deleted
+sed -e 's/"summary":"Christmas","start":1766620800,"end":1766707200,"allday":true,"stamp":1764583001/"summary":"christmas","start":1766620800,"end":1766707200,"allday":true,"stamp":1764583101/' "${STUB_DIR:?}/json" >"${STUB_DIR:?}/json.new"
+mv -- "${STUB_DIR:?}/json.new" "${STUB_DIR:?}/json"
+run ./eventdump -d "${DEST:?}"
+expect "+	${HOME_DIR:?}/2025-12-25 christmas bbbbbbbb.ics" "-	${HOME_DIR:?}/gone.ics.tmp"
+grep -q -x -F $'SUMMARY:christmas\r' "${CHRISTMAS:?}" || exit
+
+echo 'Testing eventdump with a removed event, with and without -d' >&2
+
+grep -v '"uid":"u4"' "${STUB_DIR:?}/json" >"${STUB_DIR:?}/json.new"
+mv -- "${STUB_DIR:?}/json.new" "${STUB_DIR:?}/json"
+
+run ./eventdump "${DEST:?}"
+expect
+[[ -f "${TEAM:?}" ]] || exit
+
+run ./eventdump -n -d "${DEST:?}"
+expect "-	${HOME_DIR:?}/2025-12-08 090000 team dddddddd.ics"
+[[ -f "${DEST:?}/${HOME_DIR:?}/2025-12-08 090000 team dddddddd.ics" ]] || exit
+
+run ./eventdump -d "${DEST:?}"
+expect "-	${HOME_DIR:?}/2025-12-08 090000 team dddddddd.ics"
+[[ -f "${TEAM:?}" ]] || exit
+[[ -f "${DEST:?}/${HOME_DIR:?}/notes.txt" ]] || exit
+
+echo 'Testing eventdump with a calendar that is emptied, with -d' >&2
+
+grep -v '"calendar":"Work: A/B"' "${STUB_DIR:?}/json" >"${STUB_DIR:?}/json.new"
+mv -- "${STUB_DIR:?}/json.new" "${STUB_DIR:?}/json"
+
+run ./eventdump -d "${DEST:?}"
+expect "-	Work- A-B/2025-12-08 090000 Untitled eeeeeeee.ics"
+[[ ! -e "${DEST:?}/Work- A-B" ]] || exit
+
+echo 'Testing eventdump with Calendar failing part way through, and with no events' >&2
+
+touch -- "${STUB_DIR:?}/fail"
+OUT=$(not ./eventdump -d "${DEST:?}" 2>/dev/null)
+expect
+[[ -f "${CHRISTMAS:?}" ]] || exit
+rm -- "${STUB_DIR:?}/fail"
+
+: >"${STUB_DIR:?}/json"
+
+run ./eventdump "${DEST:?}"
+expect
+
+# With no events at all, -d deletes every event file
+run ./eventdump -d "${DEST:?}"
+[[ "$(echo "${OUT?}" | grep -c '^-')" == 5 ]] || exit
+[[ ! "$(find -- "${DEST:?}" -name '*.ics')" ]] || exit
+
+echo >&2
+echo "All eventdump tests passed." >&2

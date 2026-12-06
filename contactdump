@@ -1,0 +1,362 @@
+#!/usr/bin/env bash
+
+# Copyright (c) 2026 Paul Beard. All rights reserved.
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions
+# are met:
+# 1. Redistributions of source code must retain the above copyright
+#    notice, this list of conditions and the following disclaimer.
+# 2. Redistributions in binary form must reproduce the above copyright
+#    notice, this list of conditions and the following disclaimer in the
+#    documentation and/or other materials provided with the distribution.
+#
+# THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+# ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+# ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+# FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+# DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+# OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+# HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+# LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+# OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+# SUCH DAMAGE.
+
+# Fail a pipeline if any stage fails, not just the last one
+set -o pipefail
+
+# Exit on the first failing command, so that a failure stops the run before it changes DEST
+set -e
+
+usage ()
+{
+    local SCRIPT_NAME
+
+    SCRIPT_NAME=$(basename -- "$0")
+
+    echo "contactdump version 1.0.0
+Copyright (c) 2026 Paul Beard.
+Website: paulbeard.name
+
+contactdump writes a vCard (.vcf) file for each contact in Apple Contacts.
+
+Usage: ${SCRIPT_NAME:?} [-h] [-n] [-d] DEST
+
+Options:
+ -h   show this help
+ -n   dry run: print the changes without making them
+ -d   delete .vcf files in DEST for contacts that are no longer in Contacts
+ DEST destination directory
+
+Examples:
+  Back up every contact, removing deleted contacts
+    ${SCRIPT_NAME:?} -d ~/Dumps/Contacts
+
+Limitations:
+  of contacts with the same name, only one is written, and the others are warned about
+  groups are left out
+  each vCard is written as Contacts gives it" >&2
+}
+
+declare -i DRY_RUN=1 #false
+declare -i DELETE=1 #false
+while getopts hnd OPT
+do
+    case "${OPT?}" in
+        n)
+            DRY_RUN=0 #true
+            ;;
+        d)
+            DELETE=0 #true
+            ;;
+        *)
+            usage
+            [[ "${OPT?}" == h ]]
+            exit
+            ;;
+    esac
+done
+shift $((OPTIND-1))
+
+if [[ $# -ne 1 ]]
+then
+    usage
+    exit 1
+fi
+
+DEST=$1
+if [[ ! "${DEST?}" ]]
+then
+    usage
+    exit 1
+fi
+
+if [[ ! -d "${DEST:?}" ]]
+then
+    echo 'DEST is not a directory' >&2
+    exit 1
+fi
+
+# Wanted and existing records: key (the path in lower case), path, size, modification time, source.
+# Wanted records also end with the contact's id, which picks the one written of contacts with the same name.
+declare -i KEY_C=1 PATH_C=2 SIZE_C=3 MTIME_C=4 SRC_C=5 ID_C=6
+
+# Print each contact as a JSON line, with its vCard
+read-contacts ()
+{
+    if ! osascript -l JavaScript <<'EOJ'
+ObjC.import('Foundation');
+
+function run() {
+    var stdout = $.NSFileHandle.fileHandleWithStandardOutput;
+
+    function emit(record) {
+        stdout.writeData($(JSON.stringify(record) + '\n').dataUsingEncoding($.NSUTF8StringEncoding));
+    }
+
+    function seconds(date) {
+        return date ? Math.floor(date.getTime() / 1000) : null;
+    }
+
+    var people = Application('Contacts').people;
+    var ids = people.id();
+    var names = people.name();
+    var modifieds = people.modificationDate();
+    var vcards = people.vcard();
+
+    for (var i = 0; i < ids.length; i++) {
+        emit({
+            id: ids[i],
+            name: names[i],
+            modified: seconds(modifieds[i]),
+            vcard: vcards[i]
+        });
+    }
+}
+EOJ
+    then
+        echo "Contacts can't be read. If access was refused, allow it in System Settings > Privacy & Security > Automation" >&2
+        return 1
+    fi
+}
+
+# Turn each JSON line into the parts of its file's path, its size, modification time, and the file's content as a JSON string:
+# name, size, modification time, content, id
+read -r -d '' CONTACTS_JQ <<'EOD' || true # read returns 1 at the end of the text, which is not an error
+# Make a name safe as a file name
+def clean_name:
+    gsub("[/:]"; "-")
+    | gsub("[\\x00-\\x1f\\x7f]"; " ")
+    | gsub(" +"; " ")
+    | sub("^[ .]+"; "")
+    | sub(" +$"; "");
+
+# A title, cut to 50 characters, so that a name of four-byte characters stays under 255 bytes
+def clean_title:
+    (. // "" | clean_name | .[0:50] | sub(" +$"; "")) as $title
+    | if $title == "" then "Untitled" else $title end;
+
+(.vcard // "") as $vcard
+| [
+    (.name | clean_title),
+    ($vcard | utf8bytelength),
+    (.modified // 0),
+    ($vcard | tojson),
+    .id
+  ]
+| map(tostring)
+| join("\t")
+EOD
+
+# Turn each contact's name into its path
+# name, size, modification time, content, id -> path, size, modification time, content, id
+contact-files ()
+{
+    local NAME SIZE MTIME CONTENT ID
+
+    while IFS=$'\t' read -r NAME SIZE MTIME CONTENT ID
+    do
+        echo "${NAME?}.vcf"$'\t'"${SIZE?}"$'\t'"${MTIME?}"$'\t'"${CONTENT?}"$'\t'"${ID?}"
+    done
+}
+
+# Put the path in lower case in front of each record, as a key to compare paths ignoring case, as APFS volumes usually do
+# path, ... -> key, path, ...
+add-key ()
+{
+    LC_ALL=C awk -F '\t' -v OFS='\t' '{ print tolower($1), $0 }'
+}
+
+# Keep the first of the sorted records with the same key, the one with the lowest id, and warn about the others, as contacts with the same name would share a file.
+# They are edge cases, so they are only warned about.
+drop-duplicates ()
+{
+    LC_ALL=C awk -F '\t' -v KEY_C="${KEY_C:?}" -v PATH_C="${PATH_C:?}" '
+        $KEY_C == key {
+            print $PATH_C " is written for only one contact, as more than one contact has that name" >"/dev/stderr"
+            next
+        }
+        {
+            key = $KEY_C
+            print
+        }'
+}
+
+# Print the existing files of the given extension, and leftover temporary files: key, path, size, modification time
+existing-files ()
+{
+    local EXT
+
+    EXT=$1
+
+    find . -name '.?*' -prune -o -type f \( -name "*.${EXT:?}" -o -name "*.${EXT:?}.tmp" \) -exec stat -f '%N%t%z%t%m' -- {} + |
+
+    # ./path -> path
+    sed -e 's|^\./||' |
+
+    add-key |
+
+    LC_ALL=C sort -t $'\t' -k "${KEY_C:?},${KEY_C:?}"
+}
+
+# Join the wanted records on stdin with the existing ones, and print the + changes to write.
+# Send the - changes to fd 3, to delete only once the whole run has succeeded.
+find-changes ()
+{
+    local FILE SIZE MTIME SRC DEST_FILE DEST_SIZE DEST_MTIME
+
+    {
+        existing-files "$@" |
+
+        # On the keys, so that paths are compared ignoring case, as APFS volumes usually do
+        LC_ALL=C join -t $'\t' -1 "${KEY_C:?}" -2 "${KEY_C:?}" -a 1 -a 2 -e - \
+                      -o "1.${PATH_C:?},1.${SIZE_C:?},1.${MTIME_C:?},1.${SRC_C:?},2.${PATH_C:?},2.${SIZE_C:?},2.${MTIME_C:?}" /dev/fd/4 -
+    } 4<&0 |
+
+    # path, size, time, source, DEST path, DEST size, DEST time -> change, path, source, time
+    while IFS=$'\t' read -r FILE SIZE MTIME SRC DEST_FILE DEST_SIZE DEST_MTIME
+    do
+        if [[ "${SRC?}" == - ]] # Not wanted
+        then
+            if [[ ${DELETE:?} -eq 0 ]]
+            then
+                echo "-"$'\t'"${DEST_FILE?}"$'\t'"-"$'\t'"-" >&3
+            fi
+        elif [[ "${MTIME?}" == - ]] # Not exportable this run, so its file is kept
+        then
+            continue
+        elif [[ "${DEST_MTIME?}" == - || "${MTIME?}" != "${DEST_MTIME?}" || ( "${SIZE?}" != - && "${SIZE?}" != "${DEST_SIZE?}" ) ]]
+        then
+            echo "+"$'\t'"${FILE?}"$'\t'"${SRC?}"$'\t'"${MTIME?}"
+        fi
+    done
+}
+
+# Print the - changes, and unless a dry run, delete the files and the directories that leaves empty
+delete-files ()
+{
+    local CHANGE FILE DIR
+    local -i FAILED
+
+    FAILED=0
+    while IFS=$'\t' read -r CHANGE FILE _
+    do
+        echo "${CHANGE:?}"$'\t'"${FILE:?}"
+
+        if [[ ${DRY_RUN:?} -eq 0 ]]
+        then
+            continue
+        fi
+
+        if ! rm -f -- "${FILE:?}"
+        then
+            FAILED=1
+            continue
+        fi
+
+        DIR=${FILE:?}
+        while [[ "${DIR?}" == */* ]]
+        do
+            DIR=${DIR%/*}
+            rmdir -- "${DIR:?}" 2>/dev/null ||
+            break
+        done
+    done
+
+    return "${FAILED:?}"
+}
+
+# Turn the + changes into NUL-terminated path, time and content
+change-contents ()
+{
+    # change, path, content as JSON, time -> path, time, content
+    jq -R --raw-output0 '
+        split("\t") as [$change, $path, $content, $mtime]
+        | $path, ($mtime | tonumber | strftime("%Y-%m-%dT%H:%M:%SZ")), ($content | fromjson)'
+}
+
+# Read NUL-terminated path, time and content, print each as a + change, and unless a dry run, write each file through a temporary file
+write-files ()
+{
+    local FILE TIME CONTENT TMP
+    local -i FAILED
+
+    FAILED=0
+    while IFS= read -r -d '' FILE &&
+          IFS= read -r -d '' TIME &&
+          IFS= read -r -d '' CONTENT
+    do
+        echo "+"$'\t'"${FILE:?}"
+
+        if [[ ${DRY_RUN:?} -eq 0 ]]
+        then
+            continue
+        fi
+
+        # The files are directly in DEST, so there is no folder to make
+        TMP=${FILE:?}.tmp
+        if ! { printf '%s' "${CONTENT?}" >"${TMP:?}" &&
+               touch -d "${TIME:?}" -- "${TMP:?}" &&
+               mv -f -- "${TMP:?}" "${FILE:?}"; }
+        then
+            FAILED=1
+        fi
+    done
+
+    return "${FAILED:?}"
+}
+
+T=$(mktemp -d -- "${TMPDIR:-/tmp}/$(basename -- "$0").XXXXXX")
+
+# Called by the EXIT trap, which shellcheck can't see
+# shellcheck disable=SC2329
+_trap ()
+{
+    rm -rf -- "${T:?}"
+}
+trap _trap EXIT
+
+cd -- "${DEST:?}"
+
+read-contacts |
+
+jq -r "${CONTACTS_JQ:?}" |
+
+contact-files |
+
+add-key |
+
+# On the key, then the id, so that of contacts with the same name, the one written is always the same
+LC_ALL=C sort -t $'\t' -k "${KEY_C:?},${KEY_C:?}" -k "${ID_C:?},${ID_C:?}" |
+
+drop-duplicates |
+
+find-changes vcf 3>"${T:?}/deletes" |
+
+change-contents |
+
+write-files
+
+# Delete only now that every stage has succeeded, so that a failure reading Contacts never looks like deleted contacts
+delete-files <"${T:?}/deletes"

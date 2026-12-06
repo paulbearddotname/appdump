@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+
+# Exit on the first failing command. bash 3.2 ignores a failing [[ ]], so each check ends with || exit.
+set -e
+
+not ()
+{
+    ! "$@"
+}
+
+cd -- "$(dirname -- "$0")"
+
+T=$(mktemp -d -- "${TMPDIR:-/tmp}/$(basename -- "$0").XXXXXX")
+
+_trap ()
+{
+    rm -rf -- "${T:?}"
+}
+trap _trap EXIT
+
+trap 'echo "Error on line $LINENO." >&2' ERR
+
+# Dates in file names are local, so use one time zone everywhere
+export TZ=Europe/London
+
+# A stub osascript, which prints the fixture JSON lines in $STUB_DIR/json
+mkdir -- "${T:?}/bin"
+cat >"${T:?}/bin/osascript" <<'EOD'
+#!/usr/bin/env bash
+
+cat >/dev/null
+
+# With $STUB_DIR/fail, print the first record, then fail, as if the app stopped answering part way through
+if [[ -e "${STUB_DIR:?}/fail" ]]
+then
+    head -n 1 -- "${STUB_DIR:?}/json"
+    echo 'execution error: Not authorised to send Apple events (-1743)' >&2
+    exit 1
+fi
+
+cat -- "${STUB_DIR:?}/json"
+EOD
+chmod -- 755 "${T:?}/bin/osascript"
+PATH=${T:?}/bin:${PATH:?}
+
+export STUB_DIR=${T:?}/stub
+
+# Run a tool and keep its stdout in $OUT
+run ()
+{
+    OUT=$("$@")
+}
+
+# Check that $OUT has exactly the given lines, in any order
+expect ()
+{
+    local EXPECTED ACTUAL
+
+    EXPECTED=$(for LINE in "$@"; do echo "${LINE?}"; done | LC_ALL=C sort)
+    ACTUAL=$(echo -n "${OUT?}" | LC_ALL=C sort)
+    if [[ "${ACTUAL?}" != "${EXPECTED?}" ]]
+    then
+        echo "Expected:" >&2
+        echo "${EXPECTED?}" >&2
+        echo "Got:" >&2
+        echo "${ACTUAL?}" >&2
+        return 1
+    fi
+}
+
+# Start a fresh DEST and stub
+reset ()
+{
+    rm -rf -- "${T:?}/dest" "${STUB_DIR:?}"
+    mkdir -- "${T:?}/dest" "${STUB_DIR:?}"
+    DEST=${T:?}/dest
+}
+
+echo 'Testing contactdump with -h, an unknown option, the wrong number of arguments, an empty DEST, and a missing DEST' >&2
+
+reset
+./contactdump -h 2>/dev/null
+not ./contactdump -x "${DEST:?}" 2>/dev/null
+not ./contactdump 2>/dev/null
+not ./contactdump "${DEST:?}" "${DEST:?}" 2>/dev/null
+not ./contactdump '' 2>/dev/null
+not ./contactdump "${T:?}/missing" 2>/dev/null
+
+echo 'Testing contactdump' >&2
+
+reset
+cat >"${STUB_DIR:?}/json" <<'EOD'
+{"id":"p1:ABPerson","name":"Ann Smith","modified":1764583000,"vcard":"BEGIN:VCARD\r\nVERSION:3.0\r\nN:Smith;Ann;;;\r\nFN:Ann Smith\r\nEND:VCARD\r\n"}
+{"id":"p2:ABPerson","name":"Acme Ltd","modified":1764583001,"vcard":"BEGIN:VCARD\r\nVERSION:3.0\r\nORG:Acme Ltd;\r\nX-ABShowAs:COMPANY\r\nEND:VCARD\r\n"}
+{"id":"p3:ABPerson","name":null,"modified":null,"vcard":"BEGIN:VCARD\r\nVERSION:3.0\r\nNOTE:é😀\r\nEND:VCARD\r\n"}
+{"id":"p4:ABPerson","name":"Bob Jones","modified":1764583002,"vcard":"BEGIN:VCARD\r\nFN:Bob Jones 1 and more\r\nEND:VCARD\r\n"}
+{"id":"p5:ABPerson","name":"Bob Jones","modified":1764583003,"vcard":"BEGIN:VCARD\r\nFN:Bob Jones 2\r\nEND:VCARD\r\n"}
+{"id":"p6:ABPerson","name":"ann smith","modified":1764583004,"vcard":"BEGIN:VCARD\r\nFN:ann smith\r\nEND:VCARD\r\n"}
+{"id":"p7:ABPerson","name":"-..a/b:c\nd 😀  ","modified":1764583005,"vcard":"BEGIN:VCARD\r\nEND:VCARD\r\n"}
+{"id":"p8:ABPerson","name":"0123456789012345678901234567890123456789012345678901234567890123456789","modified":1764583006,"vcard":"BEGIN:VCARD\r\nEND:VCARD\r\n"}
+EOD
+
+# Of two contacts with the same name, ignoring case, only the one with the lowest id is written, even if its vCard is bigger, and the other is warned about
+CONTACTS=(
+    "+	Ann Smith.vcf"
+    "+	Acme Ltd.vcf"
+    "+	Untitled.vcf"
+    "+	Bob Jones.vcf"
+    "+	-..a-b-c d 😀.vcf"
+    "+	01234567890123456789012345678901234567890123456789.vcf"
+)
+WARNINGS=$'ann smith.vcf is written for only one contact, as more than one contact has that name\nBob Jones.vcf is written for only one contact, as more than one contact has that name'
+
+run ./contactdump -n "${DEST:?}" 2>"${T:?}/err"
+expect "${CONTACTS[@]}"
+[[ "$(cat -- "${T:?}/err")" == "${WARNINGS?}" ]] || exit
+[[ ! "$(ls -A -- "${DEST:?}")" ]] || exit
+
+run ./contactdump "${DEST:?}" 2>"${T:?}/err"
+expect "${CONTACTS[@]}"
+[[ "$(cat -- "${T:?}/err")" == "${WARNINGS?}" ]] || exit
+
+# The warnings are repeated on every run, but nothing is rewritten
+run ./contactdump "${DEST:?}" 2>"${T:?}/err"
+expect
+[[ "$(cat -- "${T:?}/err")" == "${WARNINGS?}" ]] || exit
+
+# The vCard is written as Contacts gives it, with its CRLFs, and the file has the contact's modification time
+ANN=${DEST:?}/'Ann Smith.vcf'
+[[ "$(cat -- "${ANN:?}")" == $'BEGIN:VCARD\r\nVERSION:3.0\r\nN:Smith;Ann;;;\r\nFN:Ann Smith\r\nEND:VCARD\r' ]] || exit
+[[ "$(stat -f '%m' -- "${ANN:?}")" == 1764583000 ]] || exit
+[[ "$(stat -f '%m' -- "${DEST:?}/Untitled.vcf")" == 0 ]] || exit
+grep -q -F 'NOTE:é😀' -- "${DEST:?}/Untitled.vcf" || exit
+grep -q -F 'FN:Bob Jones 1 and more' -- "${DEST:?}/Bob Jones.vcf" || exit
+
+echo 'Testing contactdump with a changed time, a changed size, and leftover and foreign files' >&2
+
+ACME=${DEST:?}/'Acme Ltd.vcf'
+touch -t 202001010000 -- "${ANN:?}"
+echo 'extra' >>"${ACME:?}"
+touch -d 2025-12-01T09:56:41Z -- "${ACME:?}"
+echo 'leftover' >"${DEST:?}/Ann Smith.vcf.tmp"
+echo 'leftover' >"${DEST:?}/gone.vcf.tmp"
+echo 'foreign' >"${DEST:?}/notes.txt"
+
+run ./contactdump "${DEST:?}" 2>/dev/null
+expect "+	Ann Smith.vcf" "+	Acme Ltd.vcf"
+[[ ! -e "${DEST:?}/Ann Smith.vcf.tmp" ]] || exit
+[[ -f "${DEST:?}/gone.vcf.tmp" ]] || exit
+
+echo 'Testing contactdump with a renamed contact and removed duplicates, with and without -d' >&2
+
+sed -e 's/"name":"Acme Ltd"/"name":"Acme Limited"/' -e '/FN:Bob Jones 2/d' -e '/FN:ann smith/d' "${STUB_DIR:?}/json" >"${STUB_DIR:?}/json.new"
+mv -- "${STUB_DIR:?}/json.new" "${STUB_DIR:?}/json"
+
+run ./contactdump "${DEST:?}" 2>"${T:?}/err"
+expect "+	Acme Limited.vcf"
+[[ ! -s "${T:?}/err" ]] || exit
+[[ -f "${ACME:?}" ]] || exit
+
+run ./contactdump -n -d "${DEST:?}"
+expect "-	Acme Ltd.vcf" "-	gone.vcf.tmp"
+[[ -f "${ACME:?}" ]] || exit
+
+run ./contactdump -d "${DEST:?}"
+expect "-	Acme Ltd.vcf" "-	gone.vcf.tmp"
+[[ ! -e "${ACME:?}" ]] || exit
+[[ -f "${DEST:?}/notes.txt" ]] || exit
+
+echo 'Testing contactdump with Contacts failing part way through, and with no contacts' >&2
+
+touch -- "${STUB_DIR:?}/fail"
+OUT=$(not ./contactdump -d "${DEST:?}" 2>/dev/null)
+expect
+[[ -f "${ANN:?}" ]] || exit
+rm -- "${STUB_DIR:?}/fail"
+
+: >"${STUB_DIR:?}/json"
+
+run ./contactdump "${DEST:?}"
+expect
+
+# With no contacts at all, -d deletes every contact file, and nothing else
+run ./contactdump -d "${DEST:?}"
+[[ "$(echo "${OUT?}" | grep -c '^-')" == 6 ]] || exit
+[[ ! "$(find -- "${DEST:?}" -name '*.vcf')" ]] || exit
+[[ -f "${DEST:?}/notes.txt" ]] || exit
+
+echo >&2
+echo "All contactdump tests passed." >&2

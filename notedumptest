@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+
+# Exit on the first failing command. bash 3.2 ignores a failing [[ ]], so each check ends with || exit.
+set -e
+
+not ()
+{
+    ! "$@"
+}
+
+cd -- "$(dirname -- "$0")"
+
+T=$(mktemp -d -- "${TMPDIR:-/tmp}/$(basename -- "$0").XXXXXX")
+
+_trap ()
+{
+    rm -rf -- "${T:?}"
+}
+trap _trap EXIT
+
+trap 'echo "Error on line $LINENO." >&2' ERR
+
+# Dates in file names are local, so use one time zone everywhere
+export TZ=Europe/London
+
+# A stub osascript: without -e, it prints the fixture JSON lines in $STUB_DIR/json.
+# With -e, as notedump fetching one note, it writes the fixture body $STUB_DIR/bodies/ID to the given file and prints ok,
+# or prints locked if there is no body, and records the id in $STUB_DIR/fetched.
+mkdir -- "${T:?}/bin"
+cat >"${T:?}/bin/osascript" <<'EOD'
+#!/usr/bin/env bash
+
+# With $STUB_DIR/fail, print the first record, then fail, as if the app stopped answering part way through
+if [[ -e "${STUB_DIR:?}/fail" ]]
+then
+    cat >/dev/null
+    head -n 1 -- "${STUB_DIR:?}/json"
+    echo 'execution error: Not authorised to send Apple events (-1743)' >&2
+    exit 1
+fi
+
+if [[ "${3-}" == -e ]]
+then
+    echo "${5:?}" >>"${STUB_DIR:?}/fetched"
+    if [[ -f "${STUB_DIR:?}/bodies/${5:?}" ]]
+    then
+        cp -- "${STUB_DIR:?}/bodies/${5:?}" "${6:?}"
+        echo ok
+    else
+        echo locked
+    fi
+else
+    cat >/dev/null
+    cat -- "${STUB_DIR:?}/json"
+fi
+EOD
+chmod -- 755 "${T:?}/bin/osascript"
+PATH=${T:?}/bin:${PATH:?}
+
+export STUB_DIR=${T:?}/stub
+
+# Run a tool and keep its stdout in $OUT
+run ()
+{
+    OUT=$("$@")
+}
+
+# Check that $OUT has exactly the given lines, in any order
+expect ()
+{
+    local EXPECTED ACTUAL
+
+    EXPECTED=$(for LINE in "$@"; do echo "${LINE?}"; done | LC_ALL=C sort)
+    ACTUAL=$(echo -n "${OUT?}" | LC_ALL=C sort)
+    if [[ "${ACTUAL?}" != "${EXPECTED?}" ]]
+    then
+        echo "Expected:" >&2
+        echo "${EXPECTED?}" >&2
+        echo "Got:" >&2
+        echo "${ACTUAL?}" >&2
+        return 1
+    fi
+}
+
+# Start a fresh DEST and stub
+reset ()
+{
+    rm -rf -- "${T:?}/dest" "${STUB_DIR:?}"
+    mkdir -- "${T:?}/dest" "${STUB_DIR:?}" "${STUB_DIR:?}/bodies"
+    DEST=${T:?}/dest
+}
+
+echo 'Testing notedump with -h, an unknown option, the wrong number of arguments, an empty DEST, and a missing DEST' >&2
+
+reset
+./notedump -h 2>/dev/null
+not ./notedump -x "${DEST:?}" 2>/dev/null
+not ./notedump 2>/dev/null
+not ./notedump "${DEST:?}" "${DEST:?}" 2>/dev/null
+not ./notedump '' 2>/dev/null
+not ./notedump "${T:?}/missing" 2>/dev/null
+
+echo 'Testing notedump' >&2
+
+reset
+cat >"${STUB_DIR:?}/json" <<'EOD'
+{"folders":["iCloud","Recipes","Baking"],"id":"n1","hash":"aaaaaaaa","name":"Sourdough","created":1709388902,"modified":1709400000,"shared":false}
+{"folders":["iCloud","Recipes"],"id":"n2","hash":"bbbbbbbb","name":"Diary","created":1709388902,"modified":1709400001,"shared":false}
+{"folders":["On My Mac","Notes"],"id":"n3","hash":"cccccccc","name":"Ideas <&> é","created":1763677800,"modified":1763677900,"shared":false}
+{"folders":["Work","Plans"],"id":"n4","hash":"dddddddd","name":"Launch","created":1763677800,"modified":1763677901,"shared":true}
+{"folders":["Work","Plans"],"id":"n5","hash":"eeeeeeee","name":"Launch","created":1763677800,"modified":1763677902,"shared":false}
+EOD
+echo '<div>Sourdough</div>' >"${STUB_DIR:?}/bodies/n1"
+echo '<div>Ideas</div><pre>  indented</pre>' >"${STUB_DIR:?}/bodies/n3"
+echo '<div>Launch</div>' >"${STUB_DIR:?}/bodies/n4"
+echo '<div>launch</div>' >"${STUB_DIR:?}/bodies/n5"
+
+# Two folders called Plans share a folder, and the note whose name is shared gets its note's hash
+run ./notedump -n "${DEST:?}"
+expect "+	iCloud/Recipes/Baking/2024-03-02 141502 Sourdough.html" "+	iCloud/Recipes/2024-03-02 141502 Diary.html" "+	On My Mac/Notes/2025-11-20 223000 Ideas <&> é.html" \
+       "+	Work/Plans/2025-11-20 223000 Launch dddddddd.html" "+	Work/Plans/2025-11-20 223000 Launch.html"
+[[ ! -e "${STUB_DIR:?}/fetched" ]] || exit
+
+# The locked Diary is tried, and printed, but not written
+run ./notedump "${DEST:?}" 2>/dev/null
+expect "+	iCloud/Recipes/Baking/2024-03-02 141502 Sourdough.html" "+	iCloud/Recipes/2024-03-02 141502 Diary.html" "+	On My Mac/Notes/2025-11-20 223000 Ideas <&> é.html" \
+       "+	Work/Plans/2025-11-20 223000 Launch dddddddd.html" "+	Work/Plans/2025-11-20 223000 Launch.html"
+[[ ! -e "${DEST:?}/iCloud/Recipes/2024-03-02 141502 Diary.html" ]] || exit
+cmp -- "${STUB_DIR:?}/bodies/n4" "${DEST:?}/Work/Plans/2025-11-20 223000 Launch dddddddd.html"
+cmp -- "${STUB_DIR:?}/bodies/n3" "${DEST:?}/On My Mac/Notes/2025-11-20 223000 Ideas <&> é.html"
+[[ "$(stat -f '%m' -- "${DEST:?}/On My Mac/Notes/2025-11-20 223000 Ideas <&> é.html")" == 1763677900 ]] || exit
+
+echo 'Testing notedump only fetches the bodies of changed notes' >&2
+
+rm -f -- "${STUB_DIR:?}/fetched"
+echo 'extra' >>"${DEST:?}/On My Mac/Notes/2025-11-20 223000 Ideas <&> é.html"
+touch -d 2025-11-20T22:31:40Z -- "${DEST:?}/On My Mac/Notes/2025-11-20 223000 Ideas <&> é.html"
+run ./notedump "${DEST:?}" 2>/dev/null
+expect "+	iCloud/Recipes/2024-03-02 141502 Diary.html"
+[[ "$(cat -- "${STUB_DIR:?}/fetched")" == n2 ]] || exit
+
+sed -e 's/"modified":1709400000/"modified":1709500000/' "${STUB_DIR:?}/json" >"${STUB_DIR:?}/json.new"
+mv -- "${STUB_DIR:?}/json.new" "${STUB_DIR:?}/json"
+rm -f -- "${STUB_DIR:?}/fetched"
+run ./notedump "${DEST:?}" 2>/dev/null
+expect "+	iCloud/Recipes/Baking/2024-03-02 141502 Sourdough.html" "+	iCloud/Recipes/2024-03-02 141502 Diary.html"
+[[ "$(LC_ALL=C sort -- "${STUB_DIR:?}/fetched" | tr '\n' ' ')" == 'n1 n2 ' ]] || exit
+
+echo 'Testing notedump keeps a locked note, and deletes a removed one with -d' >&2
+
+echo '<div>Diary</div>' >"${STUB_DIR:?}/bodies/n2"
+run ./notedump "${DEST:?}"
+expect "+	iCloud/Recipes/2024-03-02 141502 Diary.html"
+rm -- "${STUB_DIR:?}/bodies/n2"
+grep -v '"id":"n1"' "${STUB_DIR:?}/json" | sed -e 's/"modified":1709400001/"modified":1709500001/' >"${STUB_DIR:?}/json.new"
+mv -- "${STUB_DIR:?}/json.new" "${STUB_DIR:?}/json"
+
+run ./notedump -d "${DEST:?}" 2>/dev/null
+expect "+	iCloud/Recipes/2024-03-02 141502 Diary.html" "-	iCloud/Recipes/Baking/2024-03-02 141502 Sourdough.html"
+[[ -f "${DEST:?}/iCloud/Recipes/2024-03-02 141502 Diary.html" ]] || exit
+[[ ! -e "${DEST:?}/iCloud/Recipes/Baking" ]] || exit
+
+echo >&2
+echo "All notedump tests passed." >&2

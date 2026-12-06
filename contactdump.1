@@ -1,0 +1,57 @@
+.TH CONTACTDUMP 1 2026-12-07 "contactdump 1.0.0" "User Commands"
+.SH NAME
+contactdump \- write a vCard (.vcf) file for each contact in Apple Contacts
+.SH SYNOPSIS
+.B contactdump
+.RB [ \-h ]
+.RB [ \-n ]
+.RB [ \-d ]
+.I DEST
+.SH DESCRIPTION
+\fBcontactdump\fR writes a vCard (.vcf) file for each contact in Apple
+Contacts, directly in \fIDEST\fR.
+.PP
+Each file is named after the contact's name, or the company for a company
+card: \fBAnn Smith.vcf\fR.
+.PP
+Each change is printed on stdout: \fB+\fR and the path for a file written,
+\fB\-\fR and the path for a file deleted.
+Only contacts whose file is missing, or differs in size or modification
+time, are written, and each file is written to a temporary file first.
+.SH OPTIONS
+.TP
+.B \-h
+Show this help.
+.TP
+.B \-n
+Dry run: print the changes without making them.
+.TP
+.B \-d
+Delete .vcf files in \fIDEST\fR for contacts that are no longer in Contacts,
+and leftover temporary files.
+.TP
+.I DEST
+Destination directory.
+It must already exist.
+.SH EXAMPLES
+Back up every contact, removing deleted contacts:
+.PP
+.RS
+.nf
+contactdump \-d ~/Dumps/Contacts
+.fi
+.RE
+.SH BUGS
+Of contacts with the same name, ignoring case, only one is written, and the
+others are warned about on every run.
+.PP
+Groups are left out.
+.PP
+Each vCard is written as Contacts gives it.
+.SH AUTHOR
+Paul Beard.
+.UR https://paulbeard.name
+.UE
+.SH COPYRIGHT
+Copyright (c) 2026 Paul Beard.
+BSD 2\-Clause licence.

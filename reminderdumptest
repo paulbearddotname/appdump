@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+
+# Exit on the first failing command. bash 3.2 ignores a failing [[ ]], so each check ends with || exit.
+set -e
+
+not ()
+{
+    ! "$@"
+}
+
+cd -- "$(dirname -- "$0")"
+
+T=$(mktemp -d -- "${TMPDIR:-/tmp}/$(basename -- "$0").XXXXXX")
+
+_trap ()
+{
+    rm -rf -- "${T:?}"
+}
+trap _trap EXIT
+
+trap 'echo "Error on line $LINENO." >&2' ERR
+
+# Dates in file names are local, so use one time zone everywhere
+export TZ=Europe/London
+
+# A stub osascript: without -e, it prints the fixture JSON lines in $STUB_DIR/json.
+# With -e, as notedump's second pass, it writes the fixture body $STUB_DIR/bodies/ID for each id, temporary file, file and time,
+# and records each id in $STUB_DIR/fetched.
+mkdir -- "${T:?}/bin"
+cat >"${T:?}/bin/osascript" <<'EOD'
+#!/usr/bin/env bash
+
+# With $STUB_DIR/fail, print the first record, then fail, as if the app stopped answering part way through
+if [[ -e "${STUB_DIR:?}/fail" ]]
+then
+    cat >/dev/null
+    head -n 1 -- "${STUB_DIR:?}/json"
+    echo 'execution error: Not authorised to send Apple events (-1743)' >&2
+    exit 1
+fi
+
+if [[ "${3-}" == -e ]]
+then
+    shift 4
+    while [[ $# -ge 4 ]]
+    do
+        echo "${1:?}" >>"${STUB_DIR:?}/fetched"
+        if [[ -f "${STUB_DIR:?}/bodies/${1:?}" ]]
+        then
+            cp -- "${STUB_DIR:?}/bodies/${1:?}" "${2:?}"
+            echo "ok"$'\t'"${2:?}"$'\t'"${3:?}"$'\t'"${4:?}"
+        else
+            echo "${1:?} is locked" >&2
+        fi
+        shift 4
+    done
+else
+    cat >/dev/null
+    cat -- "${STUB_DIR:?}/json"
+fi
+EOD
+chmod -- 755 "${T:?}/bin/osascript"
+PATH=${T:?}/bin:${PATH:?}
+
+export STUB_DIR=${T:?}/stub
+
+# Run a tool and keep its stdout in $OUT
+run ()
+{
+    OUT=$("$@")
+}
+
+# Check that $OUT has exactly the given lines, in any order
+expect ()
+{
+    local EXPECTED ACTUAL
+
+    EXPECTED=$(for LINE in "$@"; do echo "${LINE?}"; done | LC_ALL=C sort)
+    ACTUAL=$(echo -n "${OUT?}" | LC_ALL=C sort)
+    if [[ "${ACTUAL?}" != "${EXPECTED?}" ]]
+    then
+        echo "Expected:" >&2
+        echo "${EXPECTED?}" >&2
+        echo "Got:" >&2
+        echo "${ACTUAL?}" >&2
+        return 1
+    fi
+}
+
+# Start a fresh DEST and stub
+reset ()
+{
+    rm -rf -- "${T:?}/dest" "${STUB_DIR:?}"
+    mkdir -- "${T:?}/dest" "${STUB_DIR:?}" "${STUB_DIR:?}/bodies"
+    DEST=${T:?}/dest
+}
+
+echo 'Testing reminderdump with -h, an unknown option, the wrong number of arguments, an empty DEST, and a missing DEST' >&2
+
+reset
+./reminderdump -h 2>/dev/null
+not ./reminderdump -x "${DEST:?}" 2>/dev/null
+not ./reminderdump 2>/dev/null
+not ./reminderdump "${DEST:?}" "${DEST:?}" 2>/dev/null
+not ./reminderdump '' 2>/dev/null
+not ./reminderdump "${T:?}/missing" 2>/dev/null
+
+echo 'Testing reminderdump' >&2
+
+reset
+cat >"${STUB_DIR:?}/json" <<'EOD'
+{"list":"Shopping","id":"x-apple-reminder://r1","hash":"aaaaaaaa","name":"Milk","body":"semi, skimmed","created":1764583000,"modified":1764583100,"due":1764892800,"allday":1764892800,"remind":null,"priority":1,"flagged":true}
+{"list":"Shopping","id":"x-apple-reminder://r2","hash":"bbbbbbbb","name":"Buy stamps","body":null,"created":1764583000,"modified":1764583200,"due":null,"allday":null,"remind":1764900000,"priority":0,"flagged":false}
+{"list":"Shopping","id":"x-apple-reminder://r3","hash":"cccccccc","name":"Send invoice","body":null,"created":1764583000,"modified":1764583300,"due":1765386000,"allday":null,"remind":null,"priority":5,"flagged":false}
+EOD
+
+run ./reminderdump "${DEST:?}"
+expect "+	Shopping/2025-12-05 Milk aaaaaaaa.ics" "+	Shopping/Buy stamps bbbbbbbb.ics" "+	Shopping/2025-12-10 170000 Send invoice cccccccc.ics"
+
+MILK=${DEST:?}/Shopping/'2025-12-05 Milk aaaaaaaa.ics'
+grep -q -x -F $'DUE;VALUE=DATE:20251205\r' "${MILK:?}" || exit
+grep -q -x -F $'PRIORITY:1\r' "${MILK:?}" || exit
+grep -q -x -F $'X-APPLE-FLAGGED:TRUE\r' "${MILK:?}" || exit
+grep -q -x -F $'DESCRIPTION:semi\\, skimmed\r' "${MILK:?}" || exit
+grep -q -x -F $'TRIGGER;VALUE=DATE-TIME:20251205T020000Z\r' "${DEST:?}/Shopping/Buy stamps bbbbbbbb.ics" || exit
+grep -q -x -F $'DUE:20251210T170000Z\r' "${DEST:?}/Shopping/2025-12-10 170000 Send invoice cccccccc.ics" || exit
+
+run ./reminderdump "${DEST:?}"
+expect
+
+echo 'Testing reminderdump with a reminder completed, and one whose due date is removed' >&2
+
+grep -v 'r3' "${STUB_DIR:?}/json" | sed -e 's/"due":1764892800,"allday":1764892800/"due":null,"allday":null/; s/"modified":1764583100/"modified":1764583400/' >"${STUB_DIR:?}/json.new"
+mv -- "${STUB_DIR:?}/json.new" "${STUB_DIR:?}/json"
+
+run ./reminderdump "${DEST:?}"
+expect "+	Shopping/Milk aaaaaaaa.ics"
+[[ -f "${MILK:?}" ]] || exit
+
+run ./reminderdump -d "${DEST:?}"
+expect "-	Shopping/2025-12-05 Milk aaaaaaaa.ics" "-	Shopping/2025-12-10 170000 Send invoice cccccccc.ics"
+
+echo >&2
+echo "All reminderdump tests passed." >&2
