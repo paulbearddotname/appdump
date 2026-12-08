@@ -14,8 +14,11 @@ Each run writes only what changed, and prints nothing when nothing did.
 - **Destination**: the directory the files go in, `DEST`.
 - **Reminder**: an incomplete reminder in a list.
   Completed reminders are left out.
-- **Hash**: the first 8 hex digits of a 32-bit FNV-1a hash of the UTF-8 bytes of the reminder's id.
-  A reminder's id never changes, so neither does its hash.
+- **Id**: Reminders' own id for a reminder, `x-apple-reminder://` and EventKit's `calendarItemIdentifier`.
+- **UID**: a reminder's iCalendar UID, EventKit's `calendarItemExternalIdentifier`, as other apps and servers know it.
+  A reminder with no UID in EventKit has its id as its UID.
+- **Hash**: the first 8 hex digits of a 32-bit FNV-1a hash of the UTF-8 bytes of the reminder's UID.
+  When a reminder's UID changes, so does its hash, and so its file's name.
 - **Wanted file**: a file that should be in the destination, worked out from Reminders without writing anything.
 - **Existing file**: a file in the destination, at any depth, whose name ends in `.ics` or `.ics.tmp`, and that isn't hidden or in a hidden directory.
 - **Key**: a path with its ASCII letters in lower case, used to compare paths ignoring case, as APFS volumes usually do.
@@ -50,7 +53,9 @@ Each failure prints a message to standard error and exits with a non-zero status
 
 - Reminders is read through its scripting interface, which launches it if it isn't running, and leaves it running.
 - Each property is fetched for every incomplete reminder in a list at once, rather than one reminder at a time.
-- If Reminders can't be read, `Reminders can't be read. If access was refused, allow it in System Settings > Privacy & Security > Automation` is printed on standard error, and the run fails.
+- Each reminder's UID is read from EventKit, by its id, as Reminders' scripting interface gives only its id.
+- EventKit asks for access to Reminders on the first run, and waits up to five minutes for an answer.
+- If Reminders or EventKit can't be read, `Reminders can't be read. If access was refused, allow it in System Settings > Privacy & Security > Automation, and in Reminders` is printed on standard error, and the run fails.
 
 ### Wanted files
 
@@ -82,7 +87,7 @@ Each file is one `VCALENDAR` holding one `VTODO`, with lines ending in CRLF, and
 | --- | --- |
 | `VERSION`, `PRODID`, `CALSCALE` | `2.0`, `-//Paul Beard//reminderdump <version>//EN`, `GREGORIAN` |
 | `X-WR-CALNAME` | The list's name |
-| `UID` | The reminder's id |
+| `UID` | The reminder's UID |
 | `DTSTAMP` | The modification date, or the creation date, in UTC |
 | `CREATED`, `LAST-MODIFIED` | The creation and modification dates, in UTC, when there are any |
 | `SUMMARY`, `DESCRIPTION` | The title and notes, when not empty |
@@ -162,7 +167,7 @@ Wanted and existing files are matched by key.
 ### Portability
 
 - Runs on macOS only, under `/bin/bash` 3.2, using only tools that ship with macOS.
-- Needs permission to control Reminders, which macOS asks for on the first run.
+- Needs permission to control Reminders, and full access to Reminders, which macOS asks for on the first run.
 
 ## Limitations
 

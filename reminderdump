@@ -107,6 +107,7 @@ read-reminders ()
 {
     if ! osascript -l JavaScript <<'EOJ'
 ObjC.import('Foundation');
+ObjC.import('EventKit');
 
 function run() {
     var stdout = $.NSFileHandle.fileHandleWithStandardOutput;
@@ -127,6 +128,33 @@ function run() {
 
     function seconds(date) {
         return date ? Math.floor(date.getTime() / 1000) : null;
+    }
+
+    // EventKit's authorization status: 0 not asked yet, 3 full access
+    function authorization() {
+        return Number($.EKEventStore.authorizationStatusForEntityType($.EKEntityTypeReminder));
+    }
+
+    var store = $.EKEventStore.alloc.init;
+    if (authorization() === 0) {
+        var answered = false;
+        store.requestFullAccessToRemindersWithCompletion(function () {
+            answered = true;
+        });
+        var until = $.NSDate.dateWithTimeIntervalSinceNow(300);
+        while (!answered && authorization() === 0 && until.timeIntervalSinceNow > 0) {
+            $.NSRunLoop.currentRunLoop.runModeBeforeDate($.NSDefaultRunLoopMode, $.NSDate.dateWithTimeIntervalSinceNow(0.2));
+        }
+    }
+    if (authorization() !== 3) {
+        throw new Error('Reminders access refused');
+    }
+
+    // A reminder's iCalendar UID, from EventKit, or its id if EventKit has none.
+    // Reminders' id is x-apple-reminder:// and EventKit's calendarItemIdentifier, its own id, not the iCalendar UID.
+    function uid(id) {
+        var item = store.calendarItemWithIdentifier(id.replace(/^x-apple-reminder:\/\//, ''));
+        return (item.isNil() ? null : ObjC.unwrap(item.calendarItemExternalIdentifier)) || id;
     }
 
     var lists = Application('Reminders').lists;
@@ -151,10 +179,11 @@ function run() {
         var flags = reminders.flagged();
 
         for (var i = 0; i < reminderIds.length; i++) {
+            var reminderUid = uid(reminderIds[i]);
             emit({
                 list: names[l],
-                id: reminderIds[i],
-                hash: hash(reminderIds[i]),
+                id: reminderUid,
+                hash: hash(reminderUid),
                 name: reminderNames[i],
                 body: bodies[i],
                 created: seconds(created[i]),
@@ -170,7 +199,7 @@ function run() {
 }
 EOJ
     then
-        echo "Reminders can't be read. If access was refused, allow it in System Settings > Privacy & Security > Automation" >&2
+        echo "Reminders can't be read. If access was refused, allow it in System Settings > Privacy & Security > Automation, and in Reminders" >&2
         return 1
     fi
 }

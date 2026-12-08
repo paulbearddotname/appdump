@@ -153,9 +153,9 @@ function run() {
         return Number($.EKEventStore.authorizationStatusForEntityType($.EKEntityTypeEvent));
     }
 
-    // The ids of the events that Calendar shows on at least one date between two times, from EventKit.
+    // The iCalendar UIDs of the events that Calendar shows on at least one date between two times, from EventKit, by Calendar's id.
     // Calendar's scripting also gives repeating events whose every date was deleted, which Calendar shows nowhere.
-    // Calendar's uid is EventKit's calendarItemIdentifier.
+    // Calendar's uid is EventKit's calendarItemIdentifier, its own id, not the iCalendar UID, which is calendarItemExternalIdentifier.
     function shownIds(from, to) {
         var store = $.EKEventStore.alloc.init;
         if (authorization() === 0) {
@@ -182,7 +182,9 @@ function run() {
                 all));
             var n = Number(found.count);
             for (var i = 0; i < n; i++) {
-                ids[ObjC.unwrap(found.objectAtIndex(i).calendarItemIdentifier)] = true;
+                var event = found.objectAtIndex(i);
+                var id = ObjC.unwrap(event.calendarItemIdentifier);
+                ids[id] = ObjC.unwrap(event.calendarItemExternalIdentifier) || id;
             }
         }
         return ids;
@@ -282,8 +284,8 @@ function run() {
 
             emit({
                 calendar: names[c],
-                uid: uids[i],
-                hash: hash(uids[i]),
+                uid: shown[uids[i]],
+                hash: hash(shown[uids[i]]),
                 summary: summaries[i],
                 start: seconds(starts[i]),
                 end: seconds(ends[i]),

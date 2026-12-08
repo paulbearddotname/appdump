@@ -247,7 +247,7 @@ delete-files <"${T:?}/deletes"
 - EventKit, from a compiled Swift helper, would give more detail (time zones, detached occurrences of repeating events, recurring reminders, whether a calendar is subscribed).
   It's rejected for now, because it adds a build step, and a command-line tool asking for Calendar and Reminders access is fragile under the privacy system.
   It's the first thing to revisit if the limitations matter.
-  `eventdump` does use EventKit, through JXA's Objective-C bridge, with no build step, but only to leave out events that Calendar shows nowhere.
+  `eventdump` and `reminderdump` do use EventKit, through JXA's Objective-C bridge, with no build step, but only for iCalendar UIDs, and to leave out events that Calendar shows nowhere.
 - The apps' own SQLite stores (`~/Library/Group Containers/group.com.apple.calendar`, `group.com.apple.reminders`, `group.com.apple.notes`) are undocumented, change between macOS versions, and store notes as compressed protobufs.
   `photodump` reads the Photos database only because that is the only way to reach the original files to clone them.
 
@@ -269,7 +269,7 @@ delete-files <"${T:?}/deletes"
 - The others need the Automation permission to control Calendar, Reminders, Notes or Contacts.
   macOS asks on the first run.
   If it is refused, `osascript` fails with error -1743, which the tool reports as `Calendar access refused, allow it in System Settings > Privacy & Security > Automation` before exiting 1.
-- `eventdump` also needs full access to Calendars, for EventKit, which macOS asks for on the first run.
+- `eventdump` and `reminderdump` also need full access to Calendars or Reminders, for EventKit, which macOS asks for on the first run.
 - Each of those apps is launched if it isn't running, and left running.
 
 ## Tests

@@ -7,12 +7,19 @@ All notable changes to photodump, eventdump, reminderdump, notedump and contactd
 ### Changed
 
 - `eventdump` needs full access to Calendars, as well as permission to control Calendar, and macOS asks for it on the first run.
+- `reminderdump` needs full access to Reminders, as well as permission to control Reminders, and macOS asks for it on the first run.
 
 ### Fixed
 
 - `eventdump` leaves out events that Calendar shows on no date, such as a repeating event whose every date was deleted.
   It used to write them, so old, deleted events filled `DEST`.
   Run `eventdump -d` to delete their files.
+- `eventdump` writes each event's iCalendar UID in `UID`, as other calendar apps and servers know it.
+  It used to write Calendar's own id for the event.
+  The hash in each file's name is of the UID too, so every file is renamed: run `eventdump -d` to delete the old ones.
+- `reminderdump` writes each reminder's iCalendar UID in `UID`, as other apps and servers know it.
+  It used to write Reminders' own id, `x-apple-reminder://...`.
+  The hash in each file's name is of the UID too, so every file is renamed: run `reminderdump -d` to delete the old ones.
 
 ## 1.0.0 - 2026-12-08
 

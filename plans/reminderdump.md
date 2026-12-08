@@ -51,7 +51,7 @@ DEST/
     A reminder with no due date has no date in its name.
     Setting, changing or removing a due date renames the file; with `-d`, the old name is deleted.
   - The title is the reminder's name.
-  - The id is the hash of the reminder's `id` (`x-apple-reminder://...`), as the shared plan describes, on every file, as titles repeat.
+  - The id is the hash of the reminder's iCalendar UID, from EventKit, as the shared plan describes, on every file, as titles repeat.
   - `jq` gives `-` for the date of a reminder with no due date, so that no field of the record is empty, and the shell leaves the date out.
 - Completed reminders are left out.
   A reminder completed since the last run is treated like a deleted one: its file is kept without `-d`, and deleted with it.
@@ -60,11 +60,12 @@ DEST/
 ## Reading Reminders
 
 The JXA program prints one JSON line per incomplete reminder, with its list's name.
-It asks Reminders for only those, with `list.reminders.whose({completed: false})`, then fetches each property for all of them at once:
+It asks Reminders for only those, with `list.reminders.whose({completed: false})`, then fetches each property for all of them at once.
+Reminders' `id` is its own, not the iCalendar UID, so the program looks each reminder up in EventKit, through JXA's Objective-C bridge, with `calendarItemWithIdentifier`, for its UID; if access to Reminders is refused, the run fails:
 
 | Property | iCalendar |
 | --- | --- |
-| `id` | `UID` |
+| `id` | Reminders' own id, `x-apple-reminder://` and EventKit's `calendarItemIdentifier`, to find the reminder in EventKit, whose `calendarItemExternalIdentifier` is the `UID` |
 | `name` | `SUMMARY` |
 | `body` | `DESCRIPTION` |
 | `creationDate` | `CREATED` |

@@ -53,7 +53,7 @@ DEST/
   - The start is the event's local start date and time, `YYYY-mm-dd HHMMSS`, or just its date, `YYYY-mm-dd`, for an all-day event.
     For a repeating event, it is the first occurrence.
   - The title is the event's summary.
-  - The id is the hash of the event's `uid`, as the shared plan describes, on every file, as titles and times repeat.
+  - The id is the hash of the event's iCalendar UID, from EventKit, as the shared plan describes, on every file, as titles and times repeat.
     A repeating event is one item with one `uid`, so it is one file.
 - The existing stream lists only `*.ics` files, anywhere under `DEST`, so with `-d`, `eventdump` deletes nothing else.
   A calendar that is unsubscribed, or deleted, has its files deleted with `-d`.
@@ -85,7 +85,7 @@ The JXA program, run with `osascript -l JavaScript -`:
 
 | Property | iCalendar |
 | --- | --- |
-| `uid` | `UID` |
+| `uid` | Calendar's own id, to find the event in EventKit, whose `calendarItemExternalIdentifier` is the `UID`, and the file's id |
 | `summary` | `SUMMARY` |
 | `startDate`, `endDate` | `DTSTART`, `DTEND` |
 | `alldayEvent` | `VALUE=DATE` on `DTSTART` and `DTEND` |
@@ -106,6 +106,8 @@ The JXA program, run with `osascript -l JavaScript -`:
   So the program also asks EventKit, through JXA's Objective-C bridge (`ObjC.import('EventKit')`), which events Calendar shows on at least one date, and leaves out the rest.
   It searches every calendar from a day before the first start to five years after the last start or deleted date, three years at a time, as EventKit searches at most four.
   Calendar's `uid` is EventKit's `calendarItemIdentifier`, not the iCalendar UID, so the two match directly.
+  The same search gives each event's iCalendar UID, `calendarItemExternalIdentifier`, which is what the file's `UID` is, so that other calendar apps and servers know the event.
+  The file name's hash is of the UID too, so a file is renamed if its event's UID changes, such as when it moves to another calendar.
   Working the dates out from `recurrence` and `excludedDates` instead isn't reliable: Calendar's scripting gives some `UNTIL` and deleted dates a day off, and EventKit also hides some events that don't repeat.
   If access to Calendars is refused, the run fails, as if Calendar couldn't be read, so that `-d` never deletes everything.
 - Implementation step: time a large calendar.

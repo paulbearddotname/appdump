@@ -35,7 +35,7 @@ https://paulbeard.name
 - `jq` 1.7 or later, which macOS includes
 - For `photodump`, Full Disk Access for the terminal (System Settings > Privacy & Security > Full Disk Access), and a destination on the same APFS volume as the Photos library
 - For `eventdump`, `reminderdump`, `notedump` and `contactdump`, permission to control Calendar, Reminders, Notes or Contacts, which macOS asks for on the first run
-- For `eventdump`, also full access to Calendars, which macOS asks for on the first run
+- For `eventdump` and `reminderdump`, also full access to Calendars or Reminders, which macOS asks for on the first run
 
 ## Install
 
