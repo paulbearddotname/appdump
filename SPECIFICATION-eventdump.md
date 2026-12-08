@@ -13,8 +13,9 @@ Each run writes only what changed, and prints nothing when nothing did.
 - **Calendar**: a calendar in Apple Calendar that can be changed.
   Subscribed calendars, and others that can't be changed, are left out.
 - **Destination**: the directory the files go in, `DEST`.
-- **Event**: an event in a calendar.
+- **Event**: an event in a calendar that Calendar shows on at least one date.
   A repeating event is one event.
+  A repeating event whose every date was deleted is still in Calendar's scripting interface, but Calendar shows it nowhere, so it is not an event.
 - **Hash**: the first 8 hex digits of a 32-bit FNV-1a hash of the UTF-8 bytes of the event's UID.
   An event's UID never changes, so neither does its hash.
 - **Wanted file**: a file that should be in the destination, worked out from Calendar without writing anything.
@@ -50,10 +51,14 @@ Each failure prints a message to standard error and exits with a non-zero status
 ### Reading Calendar
 
 - Calendar is read through its scripting interface, which launches it if it isn't running, and leaves it running.
+- Which events Calendar shows is read from EventKit, by searching every calendar from a day before the first event's start to five years after the last start or deleted date, a few years at a time.
+  An event that EventKit's search doesn't find, by its id, is left out.
+  Calendar's `uid` is EventKit's `calendarItemIdentifier`.
 - Each property is fetched for every event in a calendar at once, rather than one event at a time.
   Attendees and alerts are fetched the same way where Calendar allows, and otherwise one event at a time.
 - The calendar called `Scheduled Reminders` is left out, as `reminderdump` writes its reminders.
-- If Calendar can't be read, `Calendar can't be read. If access was refused, allow it in System Settings > Privacy & Security > Automation` is printed on standard error, and the run fails.
+- EventKit asks for access to Calendars on the first run, and waits up to five minutes for an answer.
+- If Calendar or EventKit can't be read, `Calendar can't be read. If access was refused, allow it in System Settings > Privacy & Security > Automation, and in Calendars` is printed on standard error, and the run fails.
 
 ### Wanted files
 
@@ -163,7 +168,7 @@ Wanted and existing files are matched by key.
 ### Portability
 
 - Runs on macOS only, under `/bin/bash` 3.2, using only tools that ship with macOS.
-- Needs permission to control Calendar, which macOS asks for on the first run.
+- Needs permission to control Calendar, and full access to Calendars, which macOS asks for on the first run.
 
 ## Limitations
 

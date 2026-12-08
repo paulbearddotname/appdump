@@ -102,6 +102,12 @@ The JXA program, run with `osascript -l JavaScript -`:
 - Fetching a property for every event at once is one Apple Event per property per calendar.
   Alarms and attendees are elements, not properties, so they are fetched per event, but only for events that have any (check `cal.events.attendees.length` in bulk first, if JXA allows; otherwise per event).
 - The JXA program also gives each event its file-name date, `YYYY-mm-dd HHMMSS` or `YYYY-mm-dd`, in local time.
+- Calendar's scripting interface also gives repeating events whose every date was deleted: Calendar keeps the event, with each deleted date in `excludedDates`, and shows it nowhere.
+  So the program also asks EventKit, through JXA's Objective-C bridge (`ObjC.import('EventKit')`), which events Calendar shows on at least one date, and leaves out the rest.
+  It searches every calendar from a day before the first start to five years after the last start or deleted date, three years at a time, as EventKit searches at most four.
+  Calendar's `uid` is EventKit's `calendarItemIdentifier`, not the iCalendar UID, so the two match directly.
+  Working the dates out from `recurrence` and `excludedDates` instead isn't reliable: Calendar's scripting gives some `UNTIL` and deleted dates a day off, and EventKit also hides some events that don't repeat.
+  If access to Calendars is refused, the run fails, as if Calendar couldn't be read, so that `-d` never deletes everything.
 - Implementation step: time a large calendar.
   If fetching every event is too slow, fetch the bulk properties first, then the per-event elements.
 

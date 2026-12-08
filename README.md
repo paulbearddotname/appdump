@@ -10,6 +10,7 @@ Files are written to a temporary file in the same folder, then moved into place.
 
 - `photodump` clones each original with `cp -c -p`, into a folder per album, so the copies take no extra space.
 - `eventdump` and `reminderdump` write an iCalendar (`.ics`) file per event or incomplete reminder, named after its date and title.
+  `eventdump` leaves out events that Calendar shows on no date, such as a repeating event whose every date was deleted.
 - `notedump` writes each note's HTML as Notes gives it, and fetches the bodies of only the notes that changed.
 - `contactdump` writes a vCard (`.vcf`) file per contact, as Contacts gives it, named after the contact.
 
@@ -34,6 +35,7 @@ https://paulbeard.name
 - `jq` 1.7 or later, which macOS includes
 - For `photodump`, Full Disk Access for the terminal (System Settings > Privacy & Security > Full Disk Access), and a destination on the same APFS volume as the Photos library
 - For `eventdump`, `reminderdump`, `notedump` and `contactdump`, permission to control Calendar, Reminders, Notes or Contacts, which macOS asks for on the first run
+- For `eventdump`, also full access to Calendars, which macOS asks for on the first run
 
 ## Install
 

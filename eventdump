@@ -108,6 +108,7 @@ read-calendar ()
 {
     if ! osascript -l JavaScript <<'EOJ'
 ObjC.import('Foundation');
+ObjC.import('EventKit');
 
 function run() {
     var stdout = $.NSFileHandle.fileHandleWithStandardOutput;
@@ -147,10 +148,54 @@ function run() {
         }
     }
 
+    // EventKit's authorization status: 0 not asked yet, 3 full access
+    function authorization() {
+        return Number($.EKEventStore.authorizationStatusForEntityType($.EKEntityTypeEvent));
+    }
+
+    // The ids of the events that Calendar shows on at least one date between two times, from EventKit.
+    // Calendar's scripting also gives repeating events whose every date was deleted, which Calendar shows nowhere.
+    // Calendar's uid is EventKit's calendarItemIdentifier.
+    function shownIds(from, to) {
+        var store = $.EKEventStore.alloc.init;
+        if (authorization() === 0) {
+            var answered = false;
+            store.requestFullAccessToEventsWithCompletion(function () {
+                answered = true;
+            });
+            var until = $.NSDate.dateWithTimeIntervalSinceNow(300);
+            while (!answered && authorization() === 0 && until.timeIntervalSinceNow > 0) {
+                $.NSRunLoop.currentRunLoop.runModeBeforeDate($.NSDefaultRunLoopMode, $.NSDate.dateWithTimeIntervalSinceNow(0.2));
+            }
+        }
+        if (authorization() !== 3) {
+            throw new Error('Calendars access refused');
+        }
+
+        var all = store.calendarsForEntityType($.EKEntityTypeEvent);
+        var step = 3 * 365 * 86400; // EventKit searches at most four years at a time
+        var ids = {};
+        for (var t = from; t < to; t += step) {
+            var found = store.eventsMatchingPredicate(store.predicateForEventsWithStartDateEndDateCalendars(
+                $.NSDate.dateWithTimeIntervalSince1970(t),
+                $.NSDate.dateWithTimeIntervalSince1970(Math.min(t + step, to)),
+                all));
+            var n = Number(found.count);
+            for (var i = 0; i < n; i++) {
+                ids[ObjC.unwrap(found.objectAtIndex(i).calendarItemIdentifier)] = true;
+            }
+        }
+        return ids;
+    }
+
     var calendars = Application('Calendar').calendars;
     var names = calendars.name();
     var writable = calendars.writable();
 
+    // The calendars to write, with their events' uids, and the times that every date of their events falls between
+    var wanted = [];
+    var from = Infinity;
+    var to = Math.floor(Date.now() / 1000);
     for (var c = 0; c < names.length; c++) {
         if (!writable[c]) {
             continue; // Subscribed calendars, and others that can't be changed
@@ -161,13 +206,43 @@ function run() {
 
         var events = calendars[c].events;
         var uids = events.uid();
-        var count = uids.length;
-        if (count === 0) {
+        if (uids.length === 0) {
             continue;
         }
 
-        var summaries = events.summary();
         var starts = events.startDate();
+        var excludeds = events.excludedDates();
+        starts.forEach(function (start) {
+            if (start) {
+                from = Math.min(from, seconds(start));
+                to = Math.max(to, seconds(start));
+            }
+        });
+        excludeds.forEach(function (dates) {
+            (dates || []).forEach(function (date) {
+                if (date) {
+                    to = Math.max(to, seconds(date));
+                }
+            });
+        });
+        wanted.push({c: c, events: events, uids: uids, starts: starts, excludeds: excludeds});
+    }
+    if (wanted.length === 0) {
+        return;
+    }
+
+    // From a day before the first start to five years after the last start or deleted date, for repeating events that go on
+    var shown = shownIds(from - 86400, to + 5 * 366 * 86400);
+
+    for (var w = 0; w < wanted.length; w++) {
+        var c = wanted[w].c;
+        var events = wanted[w].events;
+        var uids = wanted[w].uids;
+        var count = uids.length;
+        var starts = wanted[w].starts;
+        var excludeds = wanted[w].excludeds;
+
+        var summaries = events.summary();
         var ends = events.endDate();
         var alldays = events.alldayEvent();
         var locations = events.location();
@@ -175,7 +250,6 @@ function run() {
         var urls = events.url();
         var statuses = events.status();
         var recurrences = events.recurrence();
-        var excludeds = events.excludedDates();
         var stamps = events.stampDate();
 
         var attendeeNames = nested(events, count, 'attendees', 'displayName');
@@ -190,6 +264,10 @@ function run() {
         });
 
         for (var i = 0; i < count; i++) {
+            if (!shown[uids[i]]) {
+                continue; // An event Calendar shows nowhere, such as a repeating event whose every date was deleted
+            }
+
             var attendees = [];
             (attendeeEmails[i] || []).forEach(function (email, a) {
                 attendees.push({name: (attendeeNames[i] || [])[a] || null, email: email, status: (attendeeStatuses[i] || [])[a] || null});
@@ -225,7 +303,7 @@ function run() {
 }
 EOJ
     then
-        echo "Calendar can't be read. If access was refused, allow it in System Settings > Privacy & Security > Automation" >&2
+        echo "Calendar can't be read. If access was refused, allow it in System Settings > Privacy & Security > Automation, and in Calendars" >&2
         return 1
     fi
 }
