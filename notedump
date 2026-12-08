@@ -203,10 +203,8 @@ function run() {
             var created = notes.creationDate();
             var modified = notes.modificationDate();
 
-            // Whether another note in the folder has the same creation time and name, ignoring case, which make its file name
-            var noteShared = shared(noteIds.map(function (id, n) {
-                return seconds(created[n]) + '\n' + lower(noteNames[n]);
-            }));
+            // Whether another note in the folder has the same name, ignoring case, which makes its file name
+            var noteShared = shared(noteNames.map(lower));
 
             for (var n = 0; n < noteIds.length; n++) {
                 emit({
@@ -249,7 +247,7 @@ function run(argv) {
 EOJ
 
 # Turn each JSON line into the parts of its file's path, its modification time and its id:
-# date, title, hash, shared name, modification time, note id, and the folders from the account down, joined by /
+# title, hash, shared name, modification time, note id, and the folders from the account down, joined by /
 read -r -d '' NOTES_JQ <<'EOD' || true # read returns 1 at the end of the text, which is not an error
 # Make a name safe as a file name
 def clean_name:
@@ -270,7 +268,6 @@ def clean_folder:
     | if $name == "" then "Untitled" else $name end;
 
 [
-    (.created // 0 | floor | strflocaltime("%Y-%m-%d %H%M%S")),
     (.name | clean_title),
     .hash,
     (if .shared then 1 else 0 end),
@@ -283,16 +280,16 @@ def clean_folder:
 | join("\t")
 EOD
 
-# Join each note's folders, date, title and hash into its path.
-# A note whose date and title another note in its folder has gets its own hash.
-# date, title, hash, shared name, modification time, note id, folders -> path, size (unknown), modification time, note id
+# Join each note's folders, title and hash into its path.
+# A note whose title another note in its folder has gets its own hash.
+# title, hash, shared name, modification time, note id, folders -> path, size (unknown), modification time, note id
 note-files ()
 {
-    local DATE TITLE HASH SHARED MTIME ID DIR NAME
+    local TITLE HASH SHARED MTIME ID DIR NAME
 
-    while IFS=$'\t' read -r DATE TITLE HASH SHARED MTIME ID DIR
+    while IFS=$'\t' read -r TITLE HASH SHARED MTIME ID DIR
     do
-        NAME="${DATE?} ${TITLE?}"
+        NAME=${TITLE?}
         if [[ "${SHARED?}" == 1 ]]
         then
             NAME="${NAME?} ${HASH?}"

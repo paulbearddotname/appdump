@@ -4,6 +4,12 @@ All notable changes to photodump, eventdump, reminderdump, notedump and contactd
 
 ## Unreleased
 
+### Changed
+
+- `notedump` names each file after the note's title alone, without the date it was created: `Shopping list.html`.
+  A note gets a hash in its name when another note in its folder has the same title, ignoring case.
+  Every file is renamed: run `notedump -d` to delete the old ones.
+
 ## 1.0.1 - 2026-12-08
 
 ### Changed

@@ -20,9 +20,6 @@ trap _trap EXIT
 
 trap 'echo "Error on line $LINENO." >&2' ERR
 
-# Dates in file names are local, so use one time zone everywhere
-export TZ=Europe/London
-
 # A stub osascript: without -e, it prints the fixture JSON lines in $STUB_DIR/json.
 # With -e, as notedump fetching one note, it writes the fixture body $STUB_DIR/bodies/ID to the given file and prints ok,
 # or prints locked if there is no body, and records the id in $STUB_DIR/fetched.
@@ -117,47 +114,47 @@ echo '<div>launch</div>' >"${STUB_DIR:?}/bodies/n5"
 
 # Two folders called Plans share a folder, and the note whose name is shared gets its note's hash
 run ./notedump -n "${DEST:?}"
-expect "+	iCloud/Recipes/Baking/2024-03-02 141502 Sourdough.html" "+	iCloud/Recipes/2024-03-02 141502 Diary.html" "+	On My Mac/Notes/2025-11-20 223000 Ideas <&> é.html" \
-       "+	Work/Plans/2025-11-20 223000 Launch dddddddd.html" "+	Work/Plans/2025-11-20 223000 Launch.html"
+expect "+	iCloud/Recipes/Baking/Sourdough.html" "+	iCloud/Recipes/Diary.html" "+	On My Mac/Notes/Ideas <&> é.html" \
+       "+	Work/Plans/Launch dddddddd.html" "+	Work/Plans/Launch.html"
 [[ ! -e "${STUB_DIR:?}/fetched" ]] || exit
 
 # The locked Diary is tried, and printed, but not written
 run ./notedump "${DEST:?}" 2>/dev/null
-expect "+	iCloud/Recipes/Baking/2024-03-02 141502 Sourdough.html" "+	iCloud/Recipes/2024-03-02 141502 Diary.html" "+	On My Mac/Notes/2025-11-20 223000 Ideas <&> é.html" \
-       "+	Work/Plans/2025-11-20 223000 Launch dddddddd.html" "+	Work/Plans/2025-11-20 223000 Launch.html"
-[[ ! -e "${DEST:?}/iCloud/Recipes/2024-03-02 141502 Diary.html" ]] || exit
-cmp -- "${STUB_DIR:?}/bodies/n4" "${DEST:?}/Work/Plans/2025-11-20 223000 Launch dddddddd.html"
-cmp -- "${STUB_DIR:?}/bodies/n3" "${DEST:?}/On My Mac/Notes/2025-11-20 223000 Ideas <&> é.html"
-[[ "$(stat -f '%m' -- "${DEST:?}/On My Mac/Notes/2025-11-20 223000 Ideas <&> é.html")" == 1763677900 ]] || exit
+expect "+	iCloud/Recipes/Baking/Sourdough.html" "+	iCloud/Recipes/Diary.html" "+	On My Mac/Notes/Ideas <&> é.html" \
+       "+	Work/Plans/Launch dddddddd.html" "+	Work/Plans/Launch.html"
+[[ ! -e "${DEST:?}/iCloud/Recipes/Diary.html" ]] || exit
+cmp -- "${STUB_DIR:?}/bodies/n4" "${DEST:?}/Work/Plans/Launch dddddddd.html"
+cmp -- "${STUB_DIR:?}/bodies/n3" "${DEST:?}/On My Mac/Notes/Ideas <&> é.html"
+[[ "$(stat -f '%m' -- "${DEST:?}/On My Mac/Notes/Ideas <&> é.html")" == 1763677900 ]] || exit
 
 echo 'Testing notedump only fetches the bodies of changed notes' >&2
 
 rm -f -- "${STUB_DIR:?}/fetched"
-echo 'extra' >>"${DEST:?}/On My Mac/Notes/2025-11-20 223000 Ideas <&> é.html"
-touch -d 2025-11-20T22:31:40Z -- "${DEST:?}/On My Mac/Notes/2025-11-20 223000 Ideas <&> é.html"
+echo 'extra' >>"${DEST:?}/On My Mac/Notes/Ideas <&> é.html"
+touch -d 2025-11-20T22:31:40Z -- "${DEST:?}/On My Mac/Notes/Ideas <&> é.html"
 run ./notedump "${DEST:?}" 2>/dev/null
-expect "+	iCloud/Recipes/2024-03-02 141502 Diary.html"
+expect "+	iCloud/Recipes/Diary.html"
 [[ "$(cat -- "${STUB_DIR:?}/fetched")" == n2 ]] || exit
 
 sed -e 's/"modified":1709400000/"modified":1709500000/' "${STUB_DIR:?}/json" >"${STUB_DIR:?}/json.new"
 mv -- "${STUB_DIR:?}/json.new" "${STUB_DIR:?}/json"
 rm -f -- "${STUB_DIR:?}/fetched"
 run ./notedump "${DEST:?}" 2>/dev/null
-expect "+	iCloud/Recipes/Baking/2024-03-02 141502 Sourdough.html" "+	iCloud/Recipes/2024-03-02 141502 Diary.html"
+expect "+	iCloud/Recipes/Baking/Sourdough.html" "+	iCloud/Recipes/Diary.html"
 [[ "$(LC_ALL=C sort -- "${STUB_DIR:?}/fetched" | tr '\n' ' ')" == 'n1 n2 ' ]] || exit
 
 echo 'Testing notedump keeps a locked note, and deletes a removed one with -d' >&2
 
 echo '<div>Diary</div>' >"${STUB_DIR:?}/bodies/n2"
 run ./notedump "${DEST:?}"
-expect "+	iCloud/Recipes/2024-03-02 141502 Diary.html"
+expect "+	iCloud/Recipes/Diary.html"
 rm -- "${STUB_DIR:?}/bodies/n2"
 grep -v '"id":"n1"' "${STUB_DIR:?}/json" | sed -e 's/"modified":1709400001/"modified":1709500001/' >"${STUB_DIR:?}/json.new"
 mv -- "${STUB_DIR:?}/json.new" "${STUB_DIR:?}/json"
 
 run ./notedump -d "${DEST:?}" 2>/dev/null
-expect "+	iCloud/Recipes/2024-03-02 141502 Diary.html" "-	iCloud/Recipes/Baking/2024-03-02 141502 Sourdough.html"
-[[ -f "${DEST:?}/iCloud/Recipes/2024-03-02 141502 Diary.html" ]] || exit
+expect "+	iCloud/Recipes/Diary.html" "-	iCloud/Recipes/Baking/Sourdough.html"
+[[ -f "${DEST:?}/iCloud/Recipes/Diary.html" ]] || exit
 [[ ! -e "${DEST:?}/iCloud/Recipes/Baking" ]] || exit
 
 echo >&2

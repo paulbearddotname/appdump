@@ -36,17 +36,17 @@
         <line x1="536" y1="244" x2="1104" y2="244" stroke="#eee8e4" stroke-width="2"/>
         <text x="544" y="276" font-weight="bold" fill="#7a5aa6">iCloud/</text>
         <text x="568" y="306" font-weight="bold" fill="#c08a2b">Home/</text>
-        <text x="592" y="336" fill="#333333">2026-10-02 181530 Car service.html</text>
+        <text x="592" y="336" fill="#333333">Car service.html</text>
         <text x="568" y="366" font-weight="bold" fill="#3b6ea8">Notes/</text>
-        <text x="592" y="396" font-weight="bold" fill="#9a0606">2026-12-07 210004 Recipe ideas.html</text>
+        <text x="592" y="396" font-weight="bold" fill="#9a0606">Recipe ideas.html</text>
     </g>
 
     <!-- A run prints only what changed. -->
     <g font-size="15" xml:space="preserve">
         <rect x="80" y="448" width="1040" height="116" rx="10" fill="#2a2522"/>
         <text x="104" y="482" fill="#f4efea"><tspan fill="#9a9590">$</tspan> notedump -d ~/Dumps/Notes</text>
-        <text x="104" y="512" fill="#8cc68c">+   iCloud/Notes/2026-12-07 210004 Recipe ideas.html</text>
-        <text x="104" y="540" fill="#e98b7f">-   iCloud/Notes/2026-11-20 083000 Old list.html</text>
+        <text x="104" y="512" fill="#8cc68c">+   iCloud/Notes/Recipe ideas.html</text>
+        <text x="104" y="540" fill="#e98b7f">-   iCloud/Notes/Old list.html</text>
     </g>
 
     <text x="80" y="600" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="18" fill="#555555"><tspan font-weight="bold" fill="#222222">Only</tspan> the notes that changed are fetched. Locked notes are skipped.</text>

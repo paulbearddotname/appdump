@@ -58,12 +58,11 @@ Each failure prints a message to standard error and exits with a non-zero status
 
 ### Wanted files
 
-Each note gives one wanted file: `<account>/<folder>/…/<date> <title>.html`.
+Each note gives one wanted file: `<account>/<folder>/…/<title>.html`.
 
 - The folders run from the account down to the note's own folder, so a note in a nested folder is as deep as it is in Notes.
-- The date is the note's creation date, in local time: `YYYY-MM-DD HHMMSS`.
 - The title is the note's name.
-- When another note in the same Notes folder has the same creation time and title, ignoring case, the hash is added: `<date> <title> <hash>.html`.
+- When another note in the same Notes folder has the same title, ignoring case, the hash is added: `<title> <hash>.html`.
   A note gains its hash when such a note appears, and loses it when the other goes.
 - Folders with the same name share a folder.
 - Names are made safe:
@@ -158,5 +157,5 @@ Each `+` change is printed, and then, unless `-n` is given:
 - Attachments other than images are left out.
 - Checklist items lose their ticks.
 - The Recently Deleted folder is recognised by its English name.
-- Two notes in different folders with the same name, with the same creation time and title, share a file.
+- Two notes with the same title, in different folders with the same name, share a file.
 - File names that contain a tab or a newline in `DEST` are not supported.
