@@ -35,7 +35,7 @@ usage ()
 
     SCRIPT_NAME=$(basename -- "$0")
 
-    echo "reminderdump version 1.0.0
+    echo "reminderdump version 1.0.1
 Copyright (c) 2026 Paul Beard.
 Website: paulbeard.name
 
@@ -255,7 +255,7 @@ def ics:
     | [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
-        "PRODID:-//Paul Beard//reminderdump 1.0.0//EN",
+        "PRODID:-//Paul Beard//reminderdump 1.0.1//EN",
         "CALSCALE:GREGORIAN",
         ics_prop("X-WR-CALNAME"; .list),
         "BEGIN:VTODO",

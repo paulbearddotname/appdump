@@ -4,6 +4,8 @@ All notable changes to photodump, eventdump, reminderdump, notedump and contactd
 
 ## Unreleased
 
+## 1.0.1 - 2026-12-08
+
 ### Changed
 
 - `eventdump` needs full access to Calendars, as well as permission to control Calendar, and macOS asks for it on the first run.
