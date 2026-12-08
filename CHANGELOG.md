@@ -4,6 +4,8 @@ All notable changes to photodump, eventdump, reminderdump, notedump and contactd
 
 ## Unreleased
 
+## 2.0.0 - 2026-12-08
+
 ### Changed
 
 - `notedump` names each file after the note's title alone, without the date it was created: `Shopping list.html`.

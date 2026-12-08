@@ -55,7 +55,7 @@ To remove the tools and their man pages, run `sudo make uninstall`.
 
 ```text
 $ photodump -h
-photodump version 1.0.1
+photodump version 2.0.0
 Copyright (c) 2026 Paul Beard.
 Website: paulbeard.name
 
@@ -85,7 +85,7 @@ Limitations:
 
 ```text
 $ eventdump -h
-eventdump version 1.0.1
+eventdump version 2.0.0
 Copyright (c) 2026 Paul Beard.
 Website: paulbeard.name
 
@@ -115,7 +115,7 @@ Limitations:
 
 ```text
 $ reminderdump -h
-reminderdump version 1.0.1
+reminderdump version 2.0.0
 Copyright (c) 2026 Paul Beard.
 Website: paulbeard.name
 
@@ -144,7 +144,7 @@ Limitations:
 
 ```text
 $ notedump -h
-notedump version 1.0.1
+notedump version 2.0.0
 Copyright (c) 2026 Paul Beard.
 Website: paulbeard.name
 
@@ -172,7 +172,7 @@ Limitations:
 
 ```text
 $ contactdump -h
-contactdump version 1.0.1
+contactdump version 2.0.0
 Copyright (c) 2026 Paul Beard.
 Website: paulbeard.name
 
