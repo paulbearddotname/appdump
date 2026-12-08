@@ -68,7 +68,7 @@ LIBRARY=${T:?}/Library.photoslibrary
 mkdir -p -- "${LIBRARY:?}/database" "${LIBRARY:?}/originals/A" "${LIBRARY:?}/originals/B"
 sqlite3 -- "${LIBRARY:?}/database/Photos.sqlite" <<'EOD'
 CREATE TABLE ZASSET (Z_PK INTEGER PRIMARY KEY, ZUUID TEXT, ZDIRECTORY TEXT, ZFILENAME TEXT, ZKINDSUBTYPE INTEGER, ZTRASHEDSTATE INTEGER, ZHIDDEN INTEGER, ZADJUSTMENTSSTATE INTEGER);
-CREATE TABLE ZADDITIONALASSETATTRIBUTES (Z_PK INTEGER PRIMARY KEY, ZASSET INTEGER, ZORIGINALFILENAME TEXT);
+CREATE TABLE ZADDITIONALASSETATTRIBUTES (Z_PK INTEGER PRIMARY KEY, ZASSET INTEGER, ZORIGINALFILENAME TEXT, ZTITLE TEXT);
 CREATE TABLE ZGENERICALBUM (Z_PK INTEGER PRIMARY KEY, ZUUID TEXT, ZTITLE TEXT, ZKIND INTEGER, ZPARENTFOLDER INTEGER, ZTRASHEDSTATE INTEGER);
 CREATE TABLE Z_30ASSETS (Z_30ALBUMS INTEGER, Z_3ASSETS INTEGER, Z_FOK_3ASSETS INTEGER);
 INSERT INTO ZGENERICALBUM VALUES
@@ -91,13 +91,14 @@ INSERT INTO ZASSET VALUES
     (7, 'GGGGGGGG-7', 'A', 'GGGGGGGG-7.png', 0, 0, 1, 0),
     (8, 'HHHHHHHH-8', 'A', 'HHHHHHHH-8.heic', 0, 0, 0, 1);
 INSERT INTO ZADDITIONALASSETATTRIBUTES VALUES
-    (1, 1, 'IMG_0001.HEIC'),
-    (2, 2, 'IMG_0002.HEIC'),
-    (3, 3, 'img_0001.heic'),
-    (4, 4, 'IMG_0004.HEIC'),
-    (5, 5, 'IMG_0002.MOV'),
-    (6, 7, 'Secret.png'),
-    (7, 8, 'IMG_0001.HEIC');
+    (1, 1, 'IMG_0001.HEIC', NULL),
+    (2, 2, 'IMG_0002.HEIC', ''),
+    (3, 3, 'img_0001.heic', NULL),
+    (4, 4, 'IMG_0004.HEIC', NULL),
+    (5, 5, 'IMG_0002.MOV', ' . '),
+    (6, 7, 'Secret garden.png', 'Secret'),
+    (7, 8, 'IMG_0001.HEIC', NULL),
+    (8, 6, 'IMG_0006.JPG', 'Sunset/Rome');
 INSERT INTO Z_30ASSETS VALUES (3, 1, 1), (4, 1, 1), (5, 2, 1), (5, 5, 1), (6, 6, 1), (7, 6, 1), (8, 6, 1), (9, 2, 1), (3, 8, 1);
 EOD
 for FILE in A/AAAAAAAA-1.heic B/BBBBBBBB-2.heic B/BBBBBBBB-2_3.mov A/DDDDDDDD-4.heic B/EEEEEEEE-5.mov B/FFFFFFFF-6.jpeg A/GGGGGGGG-7.png A/HHHHHHHH-8.heic
@@ -111,7 +112,7 @@ PHOTOS=(
     "+	Cats/IMG_0001 AAAAAAAA-1.HEIC"
     "+	Hidden/IMG_0002.HEIC"
     "+	Hidden/IMG_0002.mov"
-    "+	Hidden/Secret.png"
+    "+	Hidden/Secret garden.png"
     "+	Italy 2026/IMG_0001 AAAAAAAA-1.HEIC"
     "+	Italy 2026/IMG_0001 HHHHHHHH-8.HEIC"
     "+	cats/IMG_0002.HEIC"
@@ -119,7 +120,7 @@ PHOTOS=(
     "+	cats/IMG_0002.mov"
     "+	hidden/IMG_0002.HEIC"
     "+	hidden/IMG_0002.mov"
-    "+	No Album/FFFFFFFF-6.jpeg"
+    "+	No Album/Sunset-Rome IMG_0006.JPG"
 )
 
 not ./photodump -L "${T:?}/bin" "${DEST:?}" 2>/dev/null
@@ -132,7 +133,9 @@ expect "${PHOTOS[@]}"
 # The video IMG_0002.MOV and the Live Photo's video IMG_0002.mov are both in cats, so only the one whose path sorts first, the video's, is cloned.
 # The albums Cats and cats share the folder Cats on disk.
 # IMG_0001.HEIC, its copy, and img_0001.heic have the same name, ignoring case, so each has its id in its name.
-# The hidden Live Photo is in Hidden as well as cats, and the hidden Secret.png, in no album, is only in Hidden.
+# IMG_0006.JPG has the title Sunset/Rome in front of its name, made safe, while the empty and blank titles are left out.
+# Secret garden.png already starts with its title Secret, so it is not added again.
+# The hidden Live Photo is in Hidden as well as cats, and the hidden Secret garden.png, in no album, is only in Hidden.
 # The hidden Live Photo is also in the album hidden, which shares the folder Hidden, so its second copies there are warned about.
 WARNINGS=$(./photodump -L "${LIBRARY:?}" "${DEST:?}" 2>&1 >/dev/null)
 [[ "${WARNINGS?}" == "img_0001 CCCCCCCC-3.heic is not downloaded
@@ -175,7 +178,7 @@ mv -- "${T:?}/Photos.sqlite" "${LIBRARY:?}/database/Photos.sqlite"
 # The albums Cats and cats share the folder Cats on disk, so the deletes name it.
 sqlite3 -- "${LIBRARY:?}/database/Photos.sqlite" "UPDATE ZASSET SET ZTRASHEDSTATE = 1"
 run ./photodump -d -L "${LIBRARY:?}" "${DEST:?}" 2>/dev/null
-expect "-	Italy 2026/IMG_0001 AAAAAAAA-1.HEIC" "-	Italy 2026/IMG_0001 HHHHHHHH-8.HEIC" "-	Cats/IMG_0002.HEIC" "-	Cats/IMG_0002.MOV" "-	Hidden/IMG_0002.HEIC" "-	Hidden/IMG_0002.mov" "-	Hidden/Secret.png" "-	No Album/FFFFFFFF-6.jpeg" "-	No Album/img_0001 CCCCCCCC-3.heic"
+expect "-	Italy 2026/IMG_0001 AAAAAAAA-1.HEIC" "-	Italy 2026/IMG_0001 HHHHHHHH-8.HEIC" "-	Cats/IMG_0002.HEIC" "-	Cats/IMG_0002.MOV" "-	Hidden/IMG_0002.HEIC" "-	Hidden/IMG_0002.mov" "-	Hidden/Secret garden.png" "-	No Album/Sunset-Rome IMG_0006.JPG" "-	No Album/img_0001 CCCCCCCC-3.heic"
 [[ -f "${DEST:?}/readme.txt" ]] || exit
 
 sqlite3 -- "${LIBRARY:?}/database/Photos.sqlite" "DROP TABLE Z_30ASSETS"

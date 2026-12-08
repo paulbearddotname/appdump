@@ -4,6 +4,11 @@ All notable changes to photodump, eventdump, reminderdump, notedump and contactd
 
 ## Unreleased
 
+### Changed
+
+- `photodump` puts a photo's title, when it has one in Photos, in front of its file name: `Sunset IMG_0001.HEIC`, unless the name already starts with the title and a space.
+  Every photo with a title is renamed: run `photodump -d` to delete the old files.
+
 ## 2.0.0 - 2026-12-08
 
 ### Changed

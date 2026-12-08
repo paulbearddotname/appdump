@@ -401,14 +401,24 @@ WHERE name GLOB 'Z_[0-9]*ASSETS'")
 
 # Each asset, in each of its albums, in Hidden if it is hidden, or else in No Album:
 # album, original file name, directory, file name, UUID, kind subtype, shared name.
+# The original file name has the photo's title in front of it, when it has one.
 # Tabs and line breaks in names become spaces, as they would split the records.
 # The table and column names come from the database's own list of tables and columns.
-ASSETS_SQL="WITH asset AS (
+ASSETS_SQL="WITH raw AS (
 SELECT a.Z_PK, a.ZUUID, a.ZDIRECTORY, a.ZFILENAME, coalesce(a.ZKINDSUBTYPE, 0) AS kind,
+replace(replace(replace(coalesce(x.ZTITLE, ''), char(9), ' '), char(10), ' '), char(13), ' ') AS title,
 replace(replace(replace(coalesce(x.ZORIGINALFILENAME, a.ZFILENAME, ''), char(9), ' '), char(10), ' '), char(13), ' ') AS name
 FROM ZASSET AS a
 LEFT JOIN ZADDITIONALASSETATTRIBUTES AS x ON x.ZASSET = a.Z_PK
 WHERE coalesce(a.ZTRASHEDSTATE, 0) = 0 -- 1 is in Recently Deleted
+),
+asset AS (
+-- A title of only spaces and dots is no title, as they would be trimmed from the name.
+-- A name that already starts with the title and a space doesn't get it again.
+SELECT Z_PK, ZUUID, ZDIRECTORY, ZFILENAME, kind,
+CASE WHEN trim(title, ' .') = '' OR substr(name, 1, length(title) + 1) = title || ' ' THEN name
+ELSE title || ' ' || name END AS name
+FROM raw
 ),
 named AS (
 -- 1 if another asset has the same name, ignoring case, as APFS volumes usually do

@@ -75,7 +75,9 @@ Each asset gives one wanted file in each folder it belongs in:
 - An asset in several albums gives a file in each.
 - Albums with the same title share a folder, and an album called `No Album` shares it with the assets in no album.
 - The file is named after the asset's original file name, or its file name in the library when there is no original name.
-- When another asset in the library has the same name, ignoring case, the asset's UUID is added before the extension: `IMG_0001 8C1E….HEIC`.
+- When the asset has a title in Photos, the title and a space go in front of the name: `Sunset IMG_0001.HEIC`.
+  A title of only spaces and `.` is no title, and a name that already starts with the title and a space doesn't get it again.
+- When another asset in the library has the same name, title included, ignoring case, the asset's UUID is added before the extension: `IMG_0001 8C1E….HEIC`.
   This keeps apart a copy made to edit a photo, or a photo from another camera, which would otherwise share a file.
 - A Live Photo also gives its video, named after the photo with its extension replaced by `.mov`.
 - Folder and file names are made safe:
