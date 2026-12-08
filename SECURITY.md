@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Only the latest release of the appdump tools (`photodump`, `eventdump`, `reminderdump`, `notedump`) gets security fixes.
+Only the latest release of the appdump tools (`photodump`, `eventdump`, `reminderdump`, `notedump`, `contactdump`) gets security fixes.
 The version is on the first line of each tool's `-h` output.
 
 ## Reporting a vulnerability
