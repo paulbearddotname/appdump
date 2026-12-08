@@ -13,6 +13,16 @@ Files are written to a temporary file in the same folder, then moved into place.
 - `notedump` writes each note's HTML as Notes gives it, and fetches the bodies of only the notes that changed.
 - `contactdump` writes a vCard (`.vcf`) file per contact, as Contacts gives it, named after the contact.
 
+![photodump: clone the original photos and videos in an Apple Photos library into a folder per album](photodump.svg)
+
+![eventdump: write an iCalendar file for each event in Apple Calendar, in a folder per calendar](eventdump.svg)
+
+![reminderdump: write an iCalendar file for each incomplete reminder in Apple Reminders, in a folder per list](reminderdump.svg)
+
+![notedump: write an HTML file for each note in Apple Notes, in a folder per account and folder](notedump.svg)
+
+![contactdump: write a vCard file for each contact in Apple Contacts](contactdump.svg)
+
 ## Website
 
 https://paulbeard.name

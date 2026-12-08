@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+    <title>eventdump: write an iCalendar file for each event in Apple Calendar, in a folder per calendar</title>
+
+    <rect width="1200" height="630" fill="#fbf8f6"/>
+
+    <text x="80" y="104" font-size="64" font-weight="bold" fill="#9a0606">eventdump</text>
+    <text x="82" y="146" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="24" fill="#555555">Write an iCalendar file for each event in Apple Calendar.</text>
+
+    <!-- Calendar. -->
+    <g font-size="17">
+        <rect x="80" y="182" width="380" height="238" rx="10" fill="#ffffff" stroke="#e4ddd8" stroke-width="2"/>
+        <text x="104" y="220" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="18" font-weight="bold" fill="#222222">Calendar</text>
+        <text x="436" y="220" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="14" fill="#9a9590" text-anchor="end">events</text>
+        <line x1="96" y1="238" x2="444" y2="238" stroke="#eee8e4" stroke-width="2"/>
+        <rect x="104" y="261" width="28" height="26" rx="4" fill="#ffffff" stroke="#3b6ea8" stroke-width="2"/><path d="M104 265 a4 4 0 0 1 4 -4 H128 a4 4 0 0 1 4 4 V269 H104 Z" transform="translate(0 -4)" fill="#3b6ea8"/><text x="118" y="283" font-size="12" font-weight="bold" fill="#3b6ea8" text-anchor="middle">5</text>
+        <text x="146" y="280" font-family="-apple-system, Helvetica, Arial, sans-serif" fill="#333333">Dentist</text>
+        <text x="436" y="280" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="15" fill="#9a9590" text-anchor="end">Work · 09:30</text>
+        <rect x="104" y="299" width="28" height="26" rx="4" fill="#ffffff" stroke="#4a8a5a" stroke-width="2"/><path d="M104 303 a4 4 0 0 1 4 -4 H128 a4 4 0 0 1 4 4 V307 H104 Z" transform="translate(0 -4)" fill="#4a8a5a"/><text x="118" y="321" font-size="12" font-weight="bold" fill="#4a8a5a" text-anchor="middle">25</text>
+        <text x="146" y="318" font-family="-apple-system, Helvetica, Arial, sans-serif" fill="#333333">Christmas Day</text>
+        <text x="436" y="318" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="15" fill="#9a9590" text-anchor="end">Home · all day</text>
+        <rect x="104" y="337" width="28" height="26" rx="4" fill="#ffffff" stroke="#c08a2b" stroke-width="2"/><path d="M104 341 a4 4 0 0 1 4 -4 H128 a4 4 0 0 1 4 4 V345 H104 Z" transform="translate(0 -4)" fill="#c08a2b"/><text x="118" y="359" font-size="12" font-weight="bold" fill="#c08a2b" text-anchor="middle">9</text>
+        <text x="146" y="356" font-family="-apple-system, Helvetica, Arial, sans-serif" font-weight="bold" fill="#9a0606">Team lunch</text>
+        <text x="436" y="356" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="15" fill="#9a9590" text-anchor="end">Work · 12:30</text>
+        <rect x="104" y="375" width="28" height="26" rx="4" fill="#ffffff" stroke="#7a5aa6" stroke-width="2"/><path d="M104 379 a4 4 0 0 1 4 -4 H128 a4 4 0 0 1 4 4 V383 H104 Z" transform="translate(0 -4)" fill="#7a5aa6"/><text x="118" y="397" font-size="12" font-weight="bold" fill="#7a5aa6" text-anchor="middle">14</text>
+        <text x="146" y="394" font-family="-apple-system, Helvetica, Arial, sans-serif" fill="#333333">Flight to Lisbon</text>
+        <text x="436" y="394" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="15" fill="#9a9590" text-anchor="end">Home · 07:15</text>
+    </g>
+
+    <path d="M478 284 L498 301 L478 318" fill="none" stroke="#9a0606" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Destination. -->
+    <g font-size="15">
+        <path d="M520 196 V190 a8 8 0 0 1 8 -8 H610 a8 8 0 0 1 8 8 V196 Z" fill="#e4ddd8"/>
+        <rect x="520" y="194" width="600" height="226" rx="10" fill="#ffffff" stroke="#e4ddd8" stroke-width="2"/>
+        <text x="544" y="228" font-size="17" font-weight="bold" fill="#222222">~/Dumps/Calendars</text>
+        <line x1="536" y1="244" x2="1104" y2="244" stroke="#eee8e4" stroke-width="2"/>
+        <text x="544" y="276" font-weight="bold" fill="#3b6ea8">Home/</text>
+        <text x="568" y="306" fill="#333333">2026-12-25 Christmas Day 9b01e7d4.ics</text>
+        <text x="544" y="336" font-weight="bold" fill="#4a8a5a">Work/</text>
+        <text x="568" y="366" fill="#333333">2026-12-05 093000 Dentist 3f9a0c12.ics</text>
+        <text x="568" y="396" font-weight="bold" fill="#9a0606">2026-12-09 123000 Team lunch 52c8a1e0.ics</text>
+    </g>
+
+    <!-- A run prints only what changed. -->
+    <g font-size="15" xml:space="preserve">
+        <rect x="80" y="448" width="1040" height="116" rx="10" fill="#2a2522"/>
+        <text x="104" y="482" fill="#f4efea"><tspan fill="#9a9590">$</tspan> eventdump -d ~/Dumps/Calendars</text>
+        <text x="104" y="512" fill="#8cc68c">+   Work/2026-12-09 123000 Team lunch 52c8a1e0.ics</text>
+        <text x="104" y="540" fill="#e98b7f">-   Work/2026-12-02 100000 Standup 7d14b6f3.ics</text>
+    </g>
+
+    <text x="80" y="600" font-family="-apple-system, Helvetica, Arial, sans-serif" font-size="18" fill="#555555"><tspan font-weight="bold" fill="#222222">Named</tspan> after the date, time and title, with a short hash of the event’s id</text>
+</svg>
