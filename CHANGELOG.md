@@ -4,6 +4,11 @@ All notable changes to photodump, eventdump, reminderdump, notedump and contactd
 
 ## Unreleased
 
+### Fixed
+
+- `notedump` gives notes in a folder a hash in their names when their titles are only the same once made safe and cut to 50 characters.
+  They used to share a file, overwriting each other on every run.
+
 ## 3.0.0 - 2026-12-08
 
 ### Changed

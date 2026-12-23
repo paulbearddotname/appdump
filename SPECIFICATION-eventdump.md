@@ -20,7 +20,7 @@ Each run writes only what changed, and prints nothing when nothing did.
   An event's id never changes.
 - **UID**: an event's iCalendar UID, EventKit's `calendarItemExternalIdentifier`, as other calendar apps and servers know it.
   It can change, such as when an event moves to another calendar.
-- **Hash**: the first 8 hex digits of a 32-bit FNV-1a hash of the UTF-8 bytes of the event's UID.
+- **Hash**: a 32-bit FNV-1a hash, as 8 lower-case hex digits, of the UTF-8 bytes of the event's UID.
   When an event's UID changes, so does its hash, and so its file's name.
 - **Wanted file**: a file that should be in the destination, worked out from Calendar without writing anything.
 - **Existing file**: a file in the destination, at any depth, whose name ends in `.ics` or `.ics.tmp`, and that isn't hidden or in a hidden directory.
@@ -40,6 +40,38 @@ eventdump [-h] [-n] [-d] DEST
 | `DEST` | The destination directory, which must already exist. |
 
 `DEST` is never created, so that a backup drive that isn't mounted is an error rather than a new directory on the startup disk.
+
+## Usage text
+
+The usage text is exactly this, where `<version>` is the tool's version, as `X.Y.Z`.
+Wherever the tool's name follows `Usage:`, or starts an example's command, it is the name the script was run as, without its directory.
+
+```text
+eventdump version <version>
+Copyright (c) 2026 Paul Beard.
+Website: paulbeard.name
+
+eventdump writes an iCalendar (.ics) file for each event in Apple Calendar, in a folder per calendar.
+
+Usage: eventdump [-h] [-n] [-d] DEST
+
+Options:
+ -h   show this help
+ -n   dry run: print the changes without making them
+ -d   delete .ics files in DEST for events that are no longer in Calendar
+ DEST destination directory
+
+Examples:
+  Back up every calendar, removing deleted events
+    eventdump -d ~/Dumps/Calendars
+
+Limitations:
+  subscribed calendars, and other calendars that can't be changed, are left out
+  the Scheduled Reminders calendar is left out, by its English name, as reminderdump writes its reminders
+  repeating events are written in the Mac's time zone
+  changes to one occurrence of a repeating event are lost
+  attachments and travel time are left out
+```
 
 ## Validation
 
@@ -61,6 +93,8 @@ Each failure prints a message to standard error and exits with a non-zero status
   An event with no UID in EventKit has its id as its UID.
 - Each property is fetched for every event in a calendar at once, rather than one event at a time.
   Attendees and alerts are fetched the same way where Calendar allows, and otherwise one event at a time.
+  The properties are the scripting interface's `uid`, `summary`, `startDate`, `endDate`, `alldayEvent`, `location`, `description`, `url`, `status`, `recurrence`, `excludedDates` and `stampDate`, which is the modification date.
+  Attendees' are `displayName`, `email` and `participationStatus`, and those of `displayAlarms`, `soundAlarms` and `mailAlarms` are `triggerInterval`, in minutes, and `triggerDate`.
 - The calendar called `Scheduled Reminders` is left out, as `reminderdump` writes its reminders.
 - EventKit asks for access to Calendars on the first run, and waits up to five minutes for an answer.
 - If Calendar or EventKit can't be read, `Calendar can't be read. If access was refused, allow it in System Settings > Privacy & Security > Automation, and in Calendars` is printed on standard error, and the run fails.
@@ -76,8 +110,9 @@ Each event gives one wanted file: `<calendar>/<date> <title> <hash>.ics`.
 - Names are made safe:
   - `/` and `:` become `-`, and control characters become a space.
   - Runs of spaces become one, and spaces and `.` are trimmed from the start, and spaces from the end, so that no file is hidden.
-  - A title is cut to 50 characters, so that even a name of four-byte characters stays under the 255-byte limit.
+  - A title is then cut to 50 characters, counted as Unicode code points, and spaces trimmed from its end again, so that even a name of four-byte characters stays under the 255-byte limit.
   - A name that is left empty becomes `Untitled`.
+  - Folder names are not cut.
 - The wanted file's size is the size of its content in bytes, worked out without writing it.
 - Its modification time is the event's modification date, or its start when it has none.
 
@@ -100,12 +135,67 @@ Each file is one `VCALENDAR`, with lines ending in CRLF, and lines longer than 7
 | `ATTENDEE` | One for each attendee with an email address, with `CN` and `PARTSTAT` |
 | `VALARM` | One for each alert: `AUDIO` for a sound alert, otherwise `DISPLAY`, triggered at a time or at a number of minutes from the start |
 
-- Text values are escaped as RFC 5545 requires.
+- Text values are escaped, and lines folded, as RFC 5545 requires.
 - `DTSTART`, `DTEND` and `EXDATE` are:
   - A date for an all-day event, with `DTEND` the day after its last day.
   - A local time with no time zone for a repeating event, so that it repeats at the same time of day.
   - A UTC time otherwise.
 - The same event always gives the same bytes: nothing in the file depends on when the run happened.
+
+The lines are in exactly this order, as the file's size, which decides whether it is rewritten, depends on them.
+Lines in brackets are left out when they have no value.
+
+```text
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Paul Beard//eventdump <version>//EN
+CALSCALE:GREGORIAN
+[X-WR-CALNAME:<text>]
+BEGIN:VEVENT
+UID:<text>
+DTSTAMP:<UTC time>
+[LAST-MODIFIED:<UTC time>]
+DTSTART:<time>, or DTSTART;VALUE=DATE:<date>
+DTEND:<time>, or DTEND;VALUE=DATE:<date>
+[SUMMARY:<text>]
+[LOCATION:<text>]
+[DESCRIPTION:<text>]
+[URL:<URL>]
+[STATUS:<status>]
+[RRULE:<rule>]
+[EXDATE:<time>, or EXDATE;VALUE=DATE:<date>]...
+[ATTENDEE[;CN=<name>];PARTSTAT=<status>:mailto:<email>]...
+[an alert]...
+END:VEVENT
+END:VCALENDAR
+```
+
+- A UTC time is `YYYYMMDDTHHMMSSZ`, a local time is `YYYYMMDDTHHMMSS`, and a date is `YYYYMMDD`, in local time.
+  Fractions of a second are dropped.
+- In a text value, marked `<text>`, a backslash, `;` and `,` get a backslash in front, and each line break, whether CRLF, CR or LF, becomes `\n`.
+- A folded line is broken so that each line has as many characters as fit in 75 bytes, not counting the CRLF.
+  Each line after the first starts with a space, which counts towards its 75 bytes.
+- The calendar's name is as Calendar gives it, not made safe.
+- `URL` and `RRULE` are as Calendar gives them, not escaped, and without any `RRULE:` that Calendar puts in front of the rule.
+- The last day of an all-day event is the local date one second before its end.
+  An end that is missing or not after the start counts as one second after the start, so the event lasts one day.
+  Any other event with no end has its start as its `DTEND`.
+- `PARTSTAT` is `ACCEPTED`, `DECLINED` or `TENTATIVE`, and `NEEDS-ACTION` for any other status.
+- `CN` is left out when the attendee has no name.
+  A `"` in it becomes `'`, and it is put in double quotes when it holds `;`, `:` or `,`.
+- An event's alerts are its display alerts, then its sound alerts, then its email alerts, each in the order Calendar gives them:
+
+```text
+BEGIN:VALARM
+ACTION:DISPLAY, or ACTION:AUDIO
+[DESCRIPTION:<text>]
+TRIGGER;VALUE=DATE-TIME:<UTC time>, or TRIGGER:[-]PT<minutes>M
+END:VALARM
+```
+
+- An alert's `DESCRIPTION` is the event's summary, or `Event` when Calendar gives none.
+  A sound alert has no `DESCRIPTION`.
+- `TRIGGER` is a time when Calendar gives the alert a date, and otherwise its number of minutes, with a `-` for one before the start.
 
 ### Changes
 
@@ -135,6 +225,7 @@ Wanted and existing files are matched by key.
 
 - Standard output lists each change, one per line: `+` or `-`, a tab, and the path relative to `DEST`.
 - All the `+` changes come before the `-` changes.
+  Within each, they are in the order of their keys, compared byte by byte.
 - A run that changes nothing prints nothing, so the tool suits a regular `launchd` job.
 - A dry run prints exactly the lines a real run would.
 

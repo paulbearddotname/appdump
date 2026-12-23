@@ -16,7 +16,7 @@ Each run fetches and writes only the notes that changed, and prints nothing when
 - **Destination**: the directory the files go in, `DEST`.
 - **Note**: a note in a folder.
 - **Body**: a note's HTML, as Notes gives it.
-- **Hash**: the first 8 hex digits of a 32-bit FNV-1a hash of the UTF-8 bytes of the note's id.
+- **Hash**: a 32-bit FNV-1a hash, as 8 lower-case hex digits, of the UTF-8 bytes of the note's id.
   A note's id never changes, so neither does its hash.
 - **Wanted file**: a file that should be in the destination, worked out from Notes without fetching any body.
 - **Existing file**: a file in the destination, at any depth, whose name ends in `.html` or `.html.tmp`, and that isn't hidden or in a hidden directory.
@@ -36,6 +36,36 @@ notedump [-h] [-n] [-d] DEST
 | `DEST` | The destination directory, which must already exist. |
 
 `DEST` is never created, so that a backup drive that isn't mounted is an error rather than a new directory on the startup disk.
+
+## Usage text
+
+The usage text is exactly this, where `<version>` is the tool's version, as `X.Y.Z`.
+Wherever the tool's name follows `Usage:`, or starts an example's command, it is the name the script was run as, without its directory.
+
+```text
+notedump version <version>
+Copyright (c) 2026 Paul Beard.
+Website: paulbeard.name
+
+notedump writes an HTML file for each note in Apple Notes, in a folder per account and folder.
+
+Usage: notedump [-h] [-n] [-d] DEST
+
+Options:
+ -h   show this help
+ -n   dry run: print the changes without making them
+ -d   delete .html files in DEST for notes that are no longer in Notes
+ DEST destination directory
+
+Examples:
+  Back up every note, removing deleted notes
+    notedump -d ~/Dumps/Notes
+
+Limitations:
+  locked notes are skipped unless they are unlocked in Notes
+  attachments other than images are left out
+  checklist items lose their ticks
+```
 
 ## Validation
 
@@ -63,13 +93,15 @@ Each note gives one wanted file: `<account>/<folder>/…/<title>.html`.
 - The folders run from the account down to the note's own folder, so a note in a nested folder is as deep as it is in Notes.
 - The title is the note's name.
 - When another note in the same Notes folder has the same title, ignoring case, the hash is added: `<title> <hash>.html`.
+  The titles are compared as they are in the file names, made safe and cut, as below.
   A note gains its hash when such a note appears, and loses it when the other goes.
 - Folders with the same name share a folder.
 - Names are made safe:
   - `/` and `:` become `-`, and control characters become a space.
   - Runs of spaces become one, and spaces and `.` are trimmed from the start, and spaces from the end, so that no file is hidden.
-  - A title is cut to 50 characters, so that even a name of four-byte characters stays under the 255-byte limit.
+  - A title is then cut to 50 characters, counted as Unicode code points, and spaces trimmed from its end again, so that even a name of four-byte characters stays under the 255-byte limit.
   - A name that is left empty becomes `Untitled`.
+  - Folder names are not cut.
 - A wanted file's size is not known, as it would mean fetching the body.
 - Its modification time is the note's modification date, or its creation date when it has none.
 
@@ -108,6 +140,7 @@ Each `+` change is printed, and then, unless `-n` is given:
 
 - Standard output lists each change, one per line: `+` or `-`, a tab, and the path relative to `DEST`.
 - All the `+` changes come before the `-` changes.
+  Within each, they are in the order of their keys, compared byte by byte.
 - A run that changes nothing prints nothing, so the tool suits a regular `launchd` job.
 - A dry run prints exactly the lines a real run would.
 - A locked note that changed is printed as a `+` change on every run, as its file is never brought up to date.

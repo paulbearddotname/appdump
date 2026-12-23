@@ -139,8 +139,16 @@ function run() {
         });
     }
 
-    function lower(name) {
-        return (name || '').toLowerCase();
+    // The title as it is in the file's name, as clean_title makes it in NOTES_JQ, in lower case
+    function titleKey(name) {
+        var title = (name || '')
+            .replace(/[\/:]/g, '-')
+            .replace(/[\x00-\x1f\x7f]/g, ' ')
+            .replace(/ +/g, ' ')
+            .replace(/^[ .]+/, '')
+            .replace(/ +$/, '');
+        title = Array.from(title).slice(0, 50).join('').replace(/ +$/, ''); // Characters, not UTF-16 units
+        return (title || 'Untitled').toLowerCase();
     }
 
     var accounts = Application('Notes').accounts;
@@ -203,8 +211,8 @@ function run() {
             var created = notes.creationDate();
             var modified = notes.modificationDate();
 
-            // Whether another note in the folder has the same name, ignoring case, which makes its file name
-            var noteShared = shared(noteNames.map(lower));
+            // Whether another note in the folder has the same title in its file's name, ignoring case
+            var noteShared = shared(noteNames.map(titleKey));
 
             for (var n = 0; n < noteIds.length; n++) {
                 emit({

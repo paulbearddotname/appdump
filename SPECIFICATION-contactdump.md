@@ -33,6 +33,36 @@ contactdump [-h] [-n] [-d] DEST
 
 `DEST` is never created, so that a backup drive that isn't mounted is an error rather than a new directory on the startup disk.
 
+## Usage text
+
+The usage text is exactly this, where `<version>` is the tool's version, as `X.Y.Z`.
+Wherever the tool's name follows `Usage:`, or starts an example's command, it is the name the script was run as, without its directory.
+
+```text
+contactdump version <version>
+Copyright (c) 2026 Paul Beard.
+Website: paulbeard.name
+
+contactdump writes a vCard (.vcf) file for each contact in Apple Contacts.
+
+Usage: contactdump [-h] [-n] [-d] DEST
+
+Options:
+ -h   show this help
+ -n   dry run: print the changes without making them
+ -d   delete .vcf files in DEST for contacts that are no longer in Contacts
+ DEST destination directory
+
+Examples:
+  Back up every contact, removing deleted contacts
+    contactdump -d ~/Dumps/Contacts
+
+Limitations:
+  of contacts with the same name, only one is written, and the others are warned about
+  groups are left out
+  each vCard is written as Contacts gives it
+```
+
 ## Validation
 
 Each failure prints a message to standard error and exits with a non-zero status, before anything is read or changed.
@@ -57,12 +87,13 @@ Each contact gives one wanted file, directly in `DEST`: `<name>.vcf`.
 - Names are made safe:
   - `/` and `:` become `-`, and control characters become a space.
   - Runs of spaces become one, and spaces and `.` are trimmed from the start, and spaces from the end, so that no file is hidden.
-  - A name is cut to 50 characters, so that even a name of four-byte characters stays under the 255-byte limit.
+  - A name is then cut to 50 characters, counted as Unicode code points, and spaces trimmed from its end again, so that even a name of four-byte characters stays under the 255-byte limit.
   - A name that is left empty becomes `Untitled`.
 - Contacts with the same file name, ignoring case, would share a file.
   Only the first, in order of id, is written, so it is always the same one, and for each of the others, `<path> is written for only one contact, as more than one contact has that name` is printed on standard error.
 - The wanted file's size is the size of the vCard in bytes.
 - Its modification time is the contact's modification date.
+  A contact with no modification date has the start of 1970, in UTC.
 
 ### Content
 
@@ -97,6 +128,7 @@ Wanted and existing files are matched by key.
 
 - Standard output lists each change, one per line: `+` or `-`, a tab, and the path relative to `DEST`.
 - All the `+` changes come before the `-` changes.
+  Within each, they are in the order of their keys, compared byte by byte.
 - A run that changes nothing prints nothing, so the tool suits a regular `launchd` job.
 - A dry run prints exactly the lines a real run would.
 - Warnings go to standard error, one per item, on every run, and don't change the exit status.

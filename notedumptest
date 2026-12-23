@@ -23,6 +23,7 @@ trap 'echo "Error on line $LINENO." >&2' ERR
 # A stub osascript: without -e, it prints the fixture JSON lines in $STUB_DIR/json.
 # With -e, as notedump fetching one note, it writes the fixture body $STUB_DIR/bodies/ID to the given file and prints ok,
 # or prints locked if there is no body, and records the id in $STUB_DIR/fetched.
+# With $STUB_DIR/notes.js, it runs the script it is given for real, with that file's fakeNotes in place of Notes.
 mkdir -- "${T:?}/bin"
 cat >"${T:?}/bin/osascript" <<'EOD'
 #!/usr/bin/env bash
@@ -46,6 +47,14 @@ then
     else
         echo locked
     fi
+elif [[ -e "${STUB_DIR:?}/notes.js" ]]
+then
+    {
+        cat -- "${STUB_DIR:?}/notes.js"
+        sed -e "s/Application('Notes')/fakeNotes/"
+    } |
+
+    /usr/bin/osascript -l JavaScript
 else
     cat >/dev/null
     cat -- "${STUB_DIR:?}/json"
@@ -156,6 +165,57 @@ run ./notedump -d "${DEST:?}" 2>/dev/null
 expect "+	iCloud/Recipes/Diary.html" "-	iCloud/Recipes/Baking/Sourdough.html"
 [[ -f "${DEST:?}/iCloud/Recipes/Diary.html" ]] || exit
 [[ ! -e "${DEST:?}/iCloud/Recipes/Baking" ]] || exit
+
+echo 'Testing notedump gives notes whose titles are the same in their file names a hash' >&2
+
+reset
+cat >"${STUB_DIR:?}/notes.js" <<'EOD'
+// A collection as JavaScript for Automation gives it: a list, whose properties are fetched for every item at once
+function collection(items) {
+    ['id', 'name', 'creationDate', 'modificationDate'].forEach(function (property) {
+        items[property] = function () {
+            return items.map(function (item) {
+                return item[property];
+            });
+        };
+    });
+    return items;
+}
+
+var LONG = '01234567890123456789012345678901234567890123456789';
+var EMOJI = new Array(50).join('\u{1F600}'); // 49 characters, each two UTF-16 units
+var fakeNotes = {
+    accounts: collection([{
+        id: 'a1',
+        name: 'iCloud',
+        folders: collection([{
+            id: 'f1',
+            name: 'Notes',
+            folders: collection([]),
+            notes: collection([
+                LONG + ' one', LONG + ' two', 'a/b', 'A:B', '', null, EMOJI + 'x', EMOJI + 'y', 'Alone'
+            ].map(function (name, i) {
+                return {id: 'n' + i, name: name, creationDate: new Date(1700000000000), modificationDate: new Date(1700000000000 + i * 1000)};
+            }))
+        }])
+    }])
+};
+EOD
+for ID in n0 n1 n2 n3 n4 n5 n6 n7 n8
+do
+    echo "${ID:?}" >"${STUB_DIR:?}/bodies/${ID:?}"
+done
+
+run ./notedump "${DEST:?}"
+[[ "$(echo "${OUT?}" | LC_ALL=C sort -u | grep -c '')" -eq 9 ]] || exit
+[[ "$(find -- "${DEST:?}" -type f | grep -c '')" -eq 9 ]] || exit
+[[ "$(<"${DEST:?}/iCloud/Notes/Alone.html")" == n8 ]] || exit
+[[ "$(find -- "${DEST:?}" -name '01234567890123456789012345678901234567890123456789 ????????.html' | grep -c '')" -eq 2 ]] || exit
+[[ "$(find -- "${DEST:?}" -name '*x.html' -o -name '*y.html' | grep -c '')" -eq 2 ]] || exit
+
+# The files no longer overwrite each other, so a second run has nothing to do
+run ./notedump "${DEST:?}"
+expect
 
 echo >&2
 echo "All notedump tests passed." >&2
